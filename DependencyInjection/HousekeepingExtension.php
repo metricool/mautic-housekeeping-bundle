@@ -12,7 +12,12 @@ use Symfony\Component\DependencyInjection\Loader\PhpFileLoader;
 class HousekeepingExtension extends Extension
 {
     /**
-     * @param mixed[] $configs
+     * Loads the plugin's services.
+     *
+     * @param mixed[]          $configs   the plugin's configuration, unused
+     * @param ContainerBuilder $container the container to load them into
+     *
+     * @return void
      */
     public function load(array $configs, ContainerBuilder $container): void
     {
