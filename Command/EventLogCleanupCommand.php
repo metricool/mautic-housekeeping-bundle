@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MauticPlugin\HousekeepingBundle\Command;
 
+use MauticPlugin\HousekeepingBundle\DTO\CleanupOptions;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -19,11 +20,21 @@ class EventLogCleanupCommand extends Command
 {
     private const DEFAULT_DAYS = 365;
 
+    /**
+     * Sets up the command on the cleanup it runs.
+     *
+     * @param EventLogCleanup $eventLogCleanup the cleanup
+     */
     public function __construct(private readonly EventLogCleanup $eventLogCleanup)
     {
         parent::__construct();
     }
 
+    /**
+     * Declares the command's options and help.
+     *
+     * @return void
+     */
     protected function configure(): void
     {
         $this
@@ -125,7 +136,104 @@ class EventLogCleanupCommand extends Command
             );
     }
 
+    /**
+     * Reads the options, then runs the cleanup and the optimization they ask for.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the errors, the warnings and the results
+     *
+     * @return int Command::SUCCESS, or Command::FAILURE when an option is wrong or a step fails
+     */
     protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        $options = $this->readOptions($input, $output);
+
+        if (null === $options) {
+            return Command::FAILURE;
+        }
+
+        $excludeEmails = $this->addSegmentEmails($options, $output);
+
+        if (false === $excludeEmails) {
+            return Command::FAILURE;
+        }
+
+        $this->configureCleanup($options);
+
+        if (!$this->runCleanup($options, $excludeEmails, $output)) {
+            return Command::FAILURE;
+        }
+
+        return $this->runOptimize($options, $output) ? Command::SUCCESS : Command::FAILURE;
+    }
+
+    /**
+     * Reads and checks every option, in the order their errors are reported, and prints the first error.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the error, and the warning of --exclude-emails
+     *
+     * @return CleanupOptions|null the options, or null when one of them is wrong
+     */
+    private function readOptions(InputInterface $input, OutputInterface $output): ?CleanupOptions
+    {
+        $limits = $this->readRowLimits($input, $output);
+
+        if (null === $limits) {
+            return null;
+        }
+
+        [$batchSize, $maxRows] = $limits;
+        $archive               = (bool) $input->getOption('archive');
+        $ipAddresses           = (bool) $input->getOption('ip-addresses');
+        $unlinkSegments        = (bool) $input->getOption('unlink-segments');
+        $anonymousContacts     = (bool) $input->getOption('anonymous-contacts');
+
+        if (!$this->checkBatchSize(['max-rows' => null !== $maxRows, 'archive' => $archive, 'ip-addresses' => $ipAddresses, 'unlink-segments' => $unlinkSegments, 'anonymous-contacts' => $anonymousContacts], $batchSize, $unlinkSegments, $input, $output)) {
+            return null;
+        }
+
+        $ipSlice = $this->readIpSlice($input, $output, $ipAddresses);
+
+        if (false === $ipSlice) {
+            return null;
+        }
+
+        $segmentEmailFields = $this->readSegmentEmailFields($input, $output);
+
+        if (false === $segmentEmailFields) {
+            return null;
+        }
+
+        $daysOld        = (int) $input->getOption('days-old');
+        $dryRun         = $input->getOption('dry-run');
+        $campaignId     = $this->readCampaignId($input);
+        $excludeEmails  = $this->parseExcludeEmailIds($input, $output);
+        $optimizeTables = $input->getOption('optimize-tables');
+        $leadObjects    = $this->readLeadObjects($input, $output);
+
+        if (false === $leadObjects) {
+            return null;
+        }
+
+        $operations = $this->operationsOf($input, $campaignId, $leadObjects, $anonymousContacts, $ipAddresses, $optimizeTables);
+
+        if (!$this->checkTokensCombination($operations, $output)) {
+            return null;
+        }
+
+        return new CleanupOptions($batchSize, $maxRows, $archive, $ipAddresses, $unlinkSegments, $ipSlice, $segmentEmailFields, $daysOld, $dryRun, $campaignId, $excludeEmails, $optimizeTables, $leadObjects, $operations);
+    }
+
+    /**
+     * Reads the batch size and the row limit, and prints the error for the first one that is wrong.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the error
+     *
+     * @return array{0: int|null, 1: int|null}|null the batch size and the row limit, or null when one is wrong
+     */
+    private function readRowLimits(InputInterface $input, OutputInterface $output): ?array
     {
         $batchSize = $this->parsePositiveInteger($input, 'batch-size');
         $maxRows   = $this->parsePositiveInteger($input, 'max-rows');
@@ -133,64 +241,137 @@ class EventLogCleanupCommand extends Command
         if (false === $batchSize || false === $maxRows) {
             $output->writeln('<error>--'.(false === $batchSize ? 'batch-size' : 'max-rows').' must be a whole number greater than 0.</error>');
 
-            return Command::FAILURE;
+            return null;
         }
 
-        $archive           = (bool) $input->getOption('archive');
-        $ipAddresses       = (bool) $input->getOption('ip-addresses');
-        $unlinkSegments    = (bool) $input->getOption('unlink-segments');
-        $anonymousContacts = (bool) $input->getOption('anonymous-contacts');
+        return [$batchSize, $maxRows];
+    }
 
-        foreach (['max-rows' => null !== $maxRows, 'archive' => $archive, 'ip-addresses' => $ipAddresses, 'unlink-segments' => $unlinkSegments, 'anonymous-contacts' => $anonymousContacts] as $option => $given) {
-            if ($given && null === $batchSize) {
+    /**
+     * Checks that the options which need a batch size have one, and that the segment unlink comes with the email_stats cleanup.
+     *
+     * @param array<string, bool> $given          each option that needs a batch size, with true when it is given
+     * @param int|null            $batchSize      the batch size, or null when it is not given
+     * @param bool                $unlinkSegments true when --unlink-segments is given
+     * @param InputInterface      $input          the command input
+     * @param OutputInterface     $output         prints the error
+     *
+     * @return bool true when the options fit together
+     */
+    private function checkBatchSize(array $given, ?int $batchSize, bool $unlinkSegments, InputInterface $input, OutputInterface $output): bool
+    {
+        foreach ($given as $option => $isGiven) {
+            if ($isGiven && null === $batchSize) {
                 $output->writeln('<error>--'.$option.' needs --batch-size.</error>');
 
-                return Command::FAILURE;
+                return false;
             }
         }
 
         if ($unlinkSegments && !$input->getOption('email-stats')) {
             $output->writeln('<error>--unlink-segments needs --email-stats.</error>');
 
-            return Command::FAILURE;
+            return false;
         }
 
+        return true;
+    }
+
+    /**
+     * Reads --ip-slice, and prints the error when it is not N/M or comes without --ip-addresses.
+     *
+     * @param InputInterface  $input       the command input
+     * @param OutputInterface $output      prints the error
+     * @param bool            $ipAddresses true when --ip-addresses is given
+     *
+     * @return array{0: int, 1: int}|false|null the values of N and M, null when the option is not given, false when it is wrong
+     */
+    private function readIpSlice(InputInterface $input, OutputInterface $output, bool $ipAddresses): array|false|null
+    {
         $ipSlice = $this->parseIpSlice($input);
 
         if (false === $ipSlice) {
             $output->writeln('<error>--ip-slice must be N/M, two whole numbers with N from 1 to M and M from 1 to 1000, for example 5/31.</error>');
 
-            return Command::FAILURE;
+            return false;
         }
 
         if (null !== $ipSlice && !$ipAddresses) {
             $output->writeln('<error>--ip-slice needs --ip-addresses.</error>');
 
-            return Command::FAILURE;
+            return false;
         }
 
-        $segmentEmailFields = $this->parseSegmentEmailFields($input);
+        return $ipSlice;
+    }
 
-        if (false === $segmentEmailFields) {
+    /**
+     * Reads the filter fields of --exclude-segment-emails, and prints the error when a name is wrong.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the error
+     *
+     * @return list<string>|false|null the fields to read, null when the option is not given, false when a name is wrong
+     */
+    private function readSegmentEmailFields(InputInterface $input, OutputInterface $output): array|false|null
+    {
+        $fields = $this->parseSegmentEmailFields($input);
+
+        if (false === $fields) {
             $output->writeln('<error>--exclude-segment-emails takes filter field names made of letters, digits and underscores, separated by commas.</error>');
-
-            return Command::FAILURE;
         }
 
-        $daysOld                              = (int) $input->getOption('days-old');
-        $dryRun                               = $input->getOption('dry-run');
-        $campaignId                           = 'none' === $input->getOption('cmp-id') ? null : (int) $input->getOption('cmp-id');
-        $excludeEmails                        = $this->parseExcludeEmailIds($input, $output);
-        $optimizeTables                       = $input->getOption('optimize-tables');
-        $leadObjects                          = $this->parseLeadObjects($input);
+        return $fields;
+    }
+
+    /**
+     * Reads --cmp-id.
+     *
+     * @param InputInterface $input the command input
+     *
+     * @return int|null the campaign, or null when the option is not given
+     */
+    private function readCampaignId(InputInterface $input): ?int
+    {
+        return 'none' === $input->getOption('cmp-id') ? null : (int) $input->getOption('cmp-id');
+    }
+
+    /**
+     * Reads --lead-object, and prints the error when it holds no names.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the error
+     *
+     * @return list<string>|false|null the objects, null when the option is not given, false when it holds no names
+     */
+    private function readLeadObjects(InputInterface $input, OutputInterface $output): array|false|null
+    {
+        $leadObjects = $this->parseLeadObjects($input);
 
         if ([] === $leadObjects) {
             $output->writeln('<error>--lead-object needs at least one object name.</error>');
 
-            return Command::FAILURE;
+            return false;
         }
 
-        $operations                           = [
+        return $leadObjects;
+    }
+
+    /**
+     * Decides which operations run. Only --optimize-tables runs none, and no cleanup option runs the default cleanup.
+     *
+     * @param InputInterface    $input             the command input
+     * @param int|null          $campaignId        the campaign of --cmp-id, or null
+     * @param list<string>|null $leadObjects       the objects of --lead-object, or null
+     * @param bool              $anonymousContacts true when --anonymous-contacts is given
+     * @param bool              $ipAddresses       true when --ip-addresses is given
+     * @param bool              $optimizeTables    true when --optimize-tables is given
+     *
+     * @return non-empty-array<string, bool> each operation, with true when it runs
+     */
+    private function operationsOf(InputInterface $input, ?int $campaignId, ?array $leadObjects, bool $anonymousContacts, bool $ipAddresses, bool $optimizeTables): array
+    {
+        $operations = [
             EventLogCleanup::CAMPAIGN_LEAD_EVENTS => $input->getOption('campaign-lead') || null !== $campaignId,
             EventLogCleanup::LEAD_EVENTS          => $input->getOption('lead') || null !== $leadObjects,
             EventLogCleanup::EMAIL_STATS          => $input->getOption('email-stats'),
@@ -202,96 +383,178 @@ class EventLogCleanupCommand extends Command
 
         $hasCleanupOperations = array_sum($operations) > 0;
         if ($optimizeTables && !$hasCleanupOperations) {
-            // Only --optimize-tables was given. Skip every delete/update operation.
             $operations = array_combine(array_keys($operations), array_fill(0, count($operations), false));
         } elseif (0 === array_sum($operations)) {
-            // No flag at all was given. Fall back to the default full cleanup.
             $operations                                      = array_combine(array_keys($operations), array_fill(0, count($operations), true));
             $operations[EventLogCleanup::EMAIL_STATS_TOKENS] = false;
             $operations[EventLogCleanup::ANONYMOUS_CONTACTS] = false;
             $operations[EventLogCleanup::IP_ADDRESSES]       = false;
         }
 
+        return $operations;
+    }
+
+    /**
+     * Checks that the tokens cleanup does not come with the email_stats or an event log cleanup, and prints the error when it does.
+     *
+     * @param non-empty-array<string, bool> $operations each operation, with true when it runs
+     * @param OutputInterface               $output     prints the error
+     *
+     * @return bool true when the operations fit together
+     */
+    private function checkTokensCombination(array $operations, OutputInterface $output): bool
+    {
         if ((true === $operations[EventLogCleanup::EMAIL_STATS_TOKENS]) && in_array(true, [$operations[EventLogCleanup::EMAIL_STATS], $operations[EventLogCleanup::CAMPAIGN_LEAD_EVENTS], $operations[EventLogCleanup::LEAD_EVENTS]], true)) {
             $output->writeln('<error>The combination of "-t" flag with either "-m" flag or "-c" flag or "-l" flag is not supported/possible. You can only combine the "-t" flag with "-d" flag and/or "-r" flag.</error>');
 
-            return Command::FAILURE;
+            return false;
         }
 
-        if (null !== $segmentEmailFields) {
-            if (!$operations[EventLogCleanup::EMAIL_STATS] && !$operations[EventLogCleanup::EMAIL_STATS_TOKENS] && !$operations[EventLogCleanup::PAGE_HITS]) {
-                $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
+        return true;
+    }
 
-                return Command::FAILURE;
-            }
-
-            try {
-                $segmentEmails = $this->eventLogCleanup->findSegmentEmails($segmentEmailFields);
-            } catch (\Throwable $e) {
-                $output->writeln(sprintf('<error>Nothing was deleted, because the segment filters could not be read: %s</error>', $e->getMessage()));
-
-                return Command::FAILURE;
-            }
-
-            $excludeEmails = array_values(array_unique([...($excludeEmails ?? []), ...$segmentEmails['emails']]));
-            $excludeEmails = [] === $excludeEmails ? null : $excludeEmails;
-
-            $output->writeln('<info>Segment filters name '.count($segmentEmails['emails']).' emails, which the run excludes too'.([] === $segmentEmails['emails'] ? '' : ': '.implode(', ', $segmentEmails['emails'])).'.</info>');
-
-            if ([] !== $segmentEmails['segments']) {
-                $output->writeln('<comment>Warning: segments '.implode(', ', $segmentEmails['segments']).' filter on email activity without naming an email, such as a date or a count, so deleting old rows can still change who is in them.</comment>');
-            }
+    /**
+     * Adds the emails the segment filters name to the excluded emails, after the given ones and each once, and reports them.
+     *
+     * @param CleanupOptions  $options the options of the run
+     * @param OutputInterface $output  prints the error, or the emails found and the segments no email can keep
+     *
+     * @return list<int>|false|null the excluded emails, null for none, false when the segment emails cannot be excluded
+     */
+    private function addSegmentEmails(CleanupOptions $options, OutputInterface $output): array|false|null
+    {
+        if (null === $options->segmentEmailFields) {
+            return $options->excludeEmails;
         }
 
-        if (null !== $leadObjects) {
-            $this->eventLogCleanup->setLeadObjects($leadObjects);
+        $operations = $options->operations;
+
+        if (!$operations[EventLogCleanup::EMAIL_STATS] && !$operations[EventLogCleanup::EMAIL_STATS_TOKENS] && !$operations[EventLogCleanup::PAGE_HITS]) {
+            $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
+
+            return false;
         }
 
-        if ($ipAddresses) {
-            [$slice, $slices] = $ipSlice ?? [1, 1];
+        try {
+            $segmentEmails = $this->eventLogCleanup->findSegmentEmails($options->segmentEmailFields);
+        } catch (\Throwable $e) {
+            $output->writeln(sprintf('<error>Nothing was deleted, because the segment filters could not be read: %s</error>', $e->getMessage()));
+
+            return false;
+        }
+
+        $excludeEmails = array_values(array_unique([...($options->excludeEmails ?? []), ...$segmentEmails['emails']]));
+
+        $this->reportSegmentEmails($segmentEmails, $output);
+
+        return [] === $excludeEmails ? null : $excludeEmails;
+    }
+
+    /**
+     * Reports the emails the segment filters name, and warns about the segments that no email can keep.
+     *
+     * @param array{emails: list<int>, segments: list<int>} $segmentEmails the emails, and the segments no email ID can keep
+     * @param OutputInterface                               $output        prints the report
+     *
+     * @return void
+     */
+    private function reportSegmentEmails(array $segmentEmails, OutputInterface $output): void
+    {
+        $output->writeln('<info>Segment filters name '.count($segmentEmails['emails']).' emails, which the run excludes too'.([] === $segmentEmails['emails'] ? '' : ': '.implode(', ', $segmentEmails['emails'])).'.</info>');
+
+        if ([] !== $segmentEmails['segments']) {
+            $output->writeln('<comment>Warning: segments '.implode(', ', $segmentEmails['segments']).' filter on email activity without naming an email, such as a date or a count, so deleting old rows can still change who is in them.</comment>');
+        }
+    }
+
+    /**
+     * Passes the lead objects, the ip_addresses slice and the segment unlink on to the cleanup.
+     *
+     * @param CleanupOptions $options the options of the run
+     *
+     * @return void
+     */
+    private function configureCleanup(CleanupOptions $options): void
+    {
+        if (null !== $options->leadObjects) {
+            $this->eventLogCleanup->setLeadObjects($options->leadObjects);
+        }
+
+        if ($options->ipAddresses) {
+            [$slice, $slices] = $options->ipSlice ?? [1, 1];
             $this->eventLogCleanup->setIpSlice($slice, $slices);
         }
 
-        $this->eventLogCleanup->setUnlinkSegments($unlinkSegments);
+        $this->eventLogCleanup->setUnlinkSegments($options->unlinkSegments);
+    }
 
-        if (array_sum($operations) > 0) {
+    /**
+     * Runs the cleanup when an operation runs, and prints its message or its error.
+     *
+     * @param CleanupOptions  $options       the options of the run
+     * @param list<int>|null  $excludeEmails the emails whose rows the run keeps, or null for none
+     * @param OutputInterface $output        prints the message or the error
+     *
+     * @return bool false when the cleanup failed
+     */
+    private function runCleanup(CleanupOptions $options, ?array $excludeEmails, OutputInterface $output): bool
+    {
+        if (array_sum($options->operations) > 0) {
             try {
                 $message = $this->eventLogCleanup->deleteEventLogEntries(
-                    $daysOld,
-                    $campaignId,
-                    $dryRun,
-                    $operations,
+                    $options->daysOld,
+                    $options->campaignId,
+                    $options->dryRun,
+                    $options->operations,
                     $output,
                     $excludeEmails,
-                    $batchSize,
-                    $maxRows,
-                    $archive
+                    $options->batchSize,
+                    $options->maxRows,
+                    $options->archive
                 );
             } catch (\Throwable $e) {
                 $output->writeln(sprintf('<error>Deletion of Log Rows failed because of database error: %s</error>', $e->getMessage()));
 
-                return Command::FAILURE;
+                return false;
             }
 
             $output->writeln('<info>'.$message.'<info>');
         }
 
-        if ($optimizeTables && !$dryRun) {
+        return true;
+    }
+
+    /**
+     * Optimizes every table when asked, except on a dry run, and prints its message or its error.
+     *
+     * @param CleanupOptions  $options the options of the run
+     * @param OutputInterface $output  prints the message or the error
+     *
+     * @return bool false when the optimization failed
+     */
+    private function runOptimize(CleanupOptions $options, OutputInterface $output): bool
+    {
+        if ($options->optimizeTables && !$options->dryRun) {
             try {
                 $message = $this->eventLogCleanup->optimizeTables($output);
                 $output->writeln('<info>'.$message.'<info>');
             } catch (\Throwable $e) {
                 $output->writeln(sprintf('<error>Table optimization failed: %s</error>', $e->getMessage()));
 
-                return Command::FAILURE;
+                return false;
             }
         }
 
-        return Command::SUCCESS;
+        return true;
     }
 
     /**
-     * @return list<int>|null
+     * Reads the email IDs of --exclude-emails, and warns when none of them is valid.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the warning
+     *
+     * @return list<int>|null the IDs, each once, or null when there is none
      */
     private function parseExcludeEmailIds(InputInterface $input, OutputInterface $output): ?array
     {
@@ -359,7 +622,13 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
+     * Reads an option that holds a whole number greater than 0.
      * Returns null when the option is not given, and false when it is not a whole number greater than 0.
+     *
+     * @param InputInterface $input  the command input
+     * @param string         $option the option's name
+     *
+     * @return int|false|null the number, null when the option is not given, false when it is not a whole number greater than 0
      */
     private function parsePositiveInteger(InputInterface $input, string $option): int|false|null
     {
@@ -369,7 +638,7 @@ class EventLogCleanupCommand extends Command
             return null;
         }
 
-        if (!ctype_digit((string) $rawValue) || 0 === (int) $rawValue) {
+        if (!is_scalar($rawValue) || !ctype_digit((string) $rawValue) || 0 === (int) $rawValue) {
             return false;
         }
 
@@ -377,9 +646,12 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
+     * Reads the object names of --lead-object.
      * Returns null when the option is not given, and an empty list when it holds no names.
      *
-     * @return list<string>|null
+     * @param InputInterface $input the command input
+     *
+     * @return list<string>|null the names, each once
      */
     private function parseLeadObjects(InputInterface $input): ?array
     {
