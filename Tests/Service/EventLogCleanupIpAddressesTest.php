@@ -11,6 +11,7 @@ use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Result;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -48,6 +49,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Counts every table with a key to ip_addresses and every archive table with the same column as a user.
+     *
+     * @return void
      */
     public function testReadsTheTablesThatHoldAnAddressFromKeysAndArchives(): void
     {
@@ -83,7 +86,10 @@ final class EventLogCleanupIpAddressesTest extends TestCase
      *
      * @param list<list<mixed>> $calls the queries expected before the run stops
      * @param string            $error the message the run stops with
+     *
+     * @return void
      */
+    #[DataProvider('rejectedUsersProvider')]
     public function testRejectsBeforeItWritesAnything(array $calls, string $error): void
     {
         $connection = $this->createIpConnection($calls, 0, 0, 0);
@@ -145,6 +151,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Adds an index to the archive table that has none, with a short lock wait timeout that is put back afterwards.
+     *
+     * @return void
      */
     public function testAddsAnIndexOnlyToArchiveTablesThatLackOne(): void
     {
@@ -164,6 +172,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Puts the lock wait timeout back and stops before any read of the IDs when an index cannot be added.
+     *
+     * @return void
      */
     public function testRestoresTheLockWaitTimeoutWhenAnIndexCannotBeAdded(): void
     {
@@ -189,7 +199,10 @@ final class EventLogCleanupIpAddressesTest extends TestCase
      * @dataProvider noOldIdsProvider
      *
      * @param string|null $max the highest ID in the table
+     *
+     * @return void
      */
+    #[DataProvider('noOldIdsProvider')]
     public function testChecksNoIdsWhenNoneIsOldEnough(?string $max): void
     {
         $connection = $this->createIpConnection(self::usersFound($max), 0, 0, 0);
@@ -219,7 +232,10 @@ final class EventLogCleanupIpAddressesTest extends TestCase
      * @param bool                        $dryRun  true to count only
      * @param list<array{0: int, 1: int}> $windows the windows the run should read, as last ID before and last ID in
      * @param string                      $checked the sentence about the IDs it checked
+     *
+     * @return void
      */
+    #[DataProvider('sliceProvider')]
     public function testSliceTakesEveryMthBlockOfTheIds(int $slice, int $slices, bool $dryRun, array $windows, string $checked): void
     {
         $calls = self::usersFound('1250000');
@@ -261,6 +277,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Runs the select outside any transaction, sets READ COMMITTED for the batch transaction just before it begins, and makes the lock its first query.
+     *
+     * @return void
      */
     public function testLocksBeforeItsFirstPlainReadInTheBatchTransaction(): void
     {
@@ -287,6 +305,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Keeps an address another transaction holds and one that came into use since the select, and says how many it kept.
+     *
+     * @return void
      */
     public function testKeepsAddressesThatAreLockedOrCameIntoUse(): void
     {
@@ -309,6 +329,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Commits a batch without a check or a delete when another transaction holds every address of it.
+     *
+     * @return void
      */
     public function testCommitsWithoutWritingWhenEveryAddressIsLocked(): void
     {
@@ -328,6 +350,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Selects again from the last ID it found, up to the end of the same window, when a select fills the batch.
+     *
+     * @return void
      */
     public function testMovesOnFromTheLastIdWhenASelectIsFull(): void
     {
@@ -351,6 +375,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Selects no more rows than the row limit has left, stops once it is reached, and says the ID it stopped at.
+     *
+     * @return void
      */
     public function testSelectsNoMoreThanTheRowLimitHasLeft(): void
     {
@@ -384,6 +410,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Says the ID it stopped at and the slice it did not finish when the row limit is reached inside a slice.
+     *
+     * @return void
      */
     public function testSaysWhereItStoppedInASliceAtTheRowLimit(): void
     {
@@ -412,6 +440,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Says it checked every ID when the row limit is reached on the last ID of the run.
+     *
+     * @return void
      */
     public function testSaysItCheckedEveryIdWhenTheRowLimitEndsOnTheLastId(): void
     {
@@ -437,6 +467,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Rolls a batch back after a deadlock and runs it once more.
+     *
+     * @return void
      */
     public function testTriesABatchOnceMoreAfterADeadlock(): void
     {
@@ -469,6 +501,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Stops the run when the second try of a batch fails too.
+     *
+     * @return void
      */
     public function testFailsWhenTheSecondTryFailsToo(): void
     {
@@ -490,6 +524,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Throws the batch's own error when the lock waits cannot be put back after it.
+     *
+     * @return void
      */
     public function testKeepsTheBatchErrorWhenTheLockWaitsCannotBePutBack(): void
     {
@@ -511,6 +547,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Rolls the batch back and stops when a table with the address column appears during the run.
+     *
+     * @return void
      */
     public function testRollsBackWhenTheTablesThatHoldAnAddressChange(): void
     {
@@ -533,6 +571,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Rolls the batch back and stops when a foreign key to ip_addresses appears during the run on a column with another name.
+     *
+     * @return void
      */
     public function testRollsBackWhenTheKeysChange(): void
     {
@@ -555,6 +595,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Rolls the batch back and stops when the delete removes a different number of rows than were checked.
+     *
+     * @return void
      */
     public function testRollsBackWhenTheDeleteCountDiffers(): void
     {
@@ -578,6 +620,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Copies the addresses of a batch to the archive table in the batch transaction, just before it deletes them.
+     *
+     * @return void
      */
     public function testArchiveCopiesTheDeletedAddressesInTheSameTransaction(): void
     {
@@ -607,6 +651,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Rolls the batch back and stops when the archive copy holds a different number of rows than were deleted.
+     *
+     * @return void
      */
     public function testRollsBackWhenTheArchiveCopyDiffers(): void
     {
@@ -632,6 +678,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Counts each scan window with its own query, with no transaction.
+     *
+     * @return void
      */
     public function testDryRunCountsWindowByWindowOutsideATransaction(): void
     {
@@ -650,6 +698,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Stops before any query when a real run has no batch size.
+     *
+     * @return void
      */
     public function testNeedsABatchSizeOutsideADryRun(): void
     {
@@ -663,6 +713,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Runs the ip_addresses cleanup after the other operations and adds its count last.
+     *
+     * @return void
      */
     public function testRunsAfterTheOtherOperationsAndAddsItsCountLast(): void
     {
@@ -684,6 +736,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Leaves the ip_addresses cleanup out once an earlier operation used up the row limit.
+     *
+     * @return void
      */
     public function testDoesNotStartOnceAnEarlierOperationReachedTheRowLimit(): void
     {
@@ -705,6 +759,8 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
     /**
      * Stops before any query when a transaction is already open.
+     *
+     * @return void
      */
     public function testCannotRunInsideAnOpenTransaction(): void
     {
@@ -723,7 +779,10 @@ final class EventLogCleanupIpAddressesTest extends TestCase
      *
      * @param int $slice  the slice to check
      * @param int $slices how many slices share the blocks
+     *
+     * @return void
      */
+    #[DataProvider('invalidSliceProvider')]
     public function testRejectsAnInvalidSlice(int $slice, int $slices): void
     {
         $this->expectException(\InvalidArgumentException::class);

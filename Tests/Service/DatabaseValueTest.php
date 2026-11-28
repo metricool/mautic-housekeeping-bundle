@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MauticPlugin\HousekeepingBundle\Tests\Service;
 
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class DatabaseValueTest extends TestCase
@@ -19,6 +20,7 @@ final class DatabaseValueTest extends TestCase
      *
      * @return void
      */
+    #[DataProvider('wholeNumberProvider')]
     public function testReadsAWholeNumber(mixed $value, int $expected): void
     {
         $this->assertSame($expected, DatabaseValue::toInt($value));
@@ -48,6 +50,7 @@ final class DatabaseValueTest extends TestCase
      *
      * @return void
      */
+    #[DataProvider('notWholeNumberProvider')]
     public function testRejectsAValueThatIsNotAWholeNumber(mixed $value, string $type): void
     {
         $this->expectException(\UnexpectedValueException::class);
@@ -109,6 +112,7 @@ final class DatabaseValueTest extends TestCase
      *
      * @return void
      */
+    #[DataProvider('flagProvider')]
     public function testReadsAFlag(mixed $value, bool $expected): void
     {
         $this->assertSame($expected, DatabaseValue::toFlag($value));
@@ -140,6 +144,7 @@ final class DatabaseValueTest extends TestCase
      *
      * @return void
      */
+    #[DataProvider('notFlagProvider')]
     public function testRejectsAValueThatIsNotAFlag(mixed $value, string $type): void
     {
         $this->expectException(\UnexpectedValueException::class);

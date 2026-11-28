@@ -14,11 +14,21 @@ use PHPUnit\Framework\TestCase;
 
 final class EmailStatTokensSubscriberTest extends TestCase
 {
+    /**
+     * Listens to the event fired before an email stat is saved.
+     *
+     * @return void
+     */
     public function testSubscribesToTheStatPreSaveEvent(): void
     {
         $this->assertArrayHasKey(EmailEvents::ON_EMAIL_STAT_PRE_SAVE, EmailStatTokensSubscriber::getSubscribedEvents());
     }
 
+    /**
+     * Empties the tokens of every stat in the event when the option is on and the plugin is published.
+     *
+     * @return void
+     */
     public function testEmptiesTokensWhenTheOptionIsOnAndThePluginIsPublished(): void
     {
         $firstStat  = $this->createStat();
@@ -30,6 +40,11 @@ final class EmailStatTokensSubscriberTest extends TestCase
         $this->assertSame([], $secondStat->getTokens());
     }
 
+    /**
+     * Keeps the tokens of a stat when the plugin is not published.
+     *
+     * @return void
+     */
     public function testKeepsTokensWhenThePluginIsNotPublished(): void
     {
         $stat = $this->createStat();
@@ -39,6 +54,11 @@ final class EmailStatTokensSubscriberTest extends TestCase
         $this->assertSame(['{subject}' => 'Hello'], $stat->getTokens());
     }
 
+    /**
+     * Keeps the tokens of a stat and never asks whether the plugin is published when the option is off.
+     *
+     * @return void
+     */
     public function testKeepsTokensAndSkipsThePluginCheckWhenTheOptionIsOff(): void
     {
         $stat = $this->createStat();
@@ -57,6 +77,11 @@ final class EmailStatTokensSubscriberTest extends TestCase
         $this->assertSame(['{subject}' => 'Hello'], $stat->getTokens());
     }
 
+    /**
+     * Reads the option and checks whether the plugin is published only once across several events.
+     *
+     * @return void
+     */
     public function testChecksThePluginOnlyOnce(): void
     {
         $coreParametersHelper = $this->createMock(CoreParametersHelper::class);
@@ -74,6 +99,14 @@ final class EmailStatTokensSubscriberTest extends TestCase
         $subscriber->onEmailStatPreSave(new EmailStatEvent([$this->createStat()]));
     }
 
+    /**
+     * Creates the subscriber with the option and the plugin's published state given.
+     *
+     * @param bool $isOptionOn  whether the option to empty the tokens is on
+     * @param bool $isPublished whether the plugin is published
+     *
+     * @return EmailStatTokensSubscriber the subscriber under test
+     */
     private function createSubscriber(bool $isOptionOn, bool $isPublished): EmailStatTokensSubscriber
     {
         $coreParametersHelper = $this->createMock(CoreParametersHelper::class);
@@ -88,6 +121,11 @@ final class EmailStatTokensSubscriberTest extends TestCase
         return new EmailStatTokensSubscriber($coreParametersHelper, $config);
     }
 
+    /**
+     * Creates an email stat that holds a subject token.
+     *
+     * @return Stat the stat with its token
+     */
     private function createStat(): Stat
     {
         $stat = new Stat();

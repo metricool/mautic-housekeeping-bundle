@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 
 use Doctrine\DBAL\DriverManager;
+use Mautic\CoreBundle\Entity\IpAddress;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 
@@ -17,6 +19,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Enables the plugin before each test.
+     *
+     * @return void
      */
     protected function setUp(): void
     {
@@ -28,6 +32,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Deletes the address no table uses and keeps the ones a page hit, a device row and a contact use.
+     *
+     * @return void
      */
     public function testDeletesOnlyTheAddressesNoTableUses(): void
     {
@@ -46,8 +52,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             '--batch-size'   => 10,
         ]);
 
-        $this->assertTrue($this->addressExists((int) $hit->getIpAddress()->getId()));
-        $this->assertTrue($this->addressExists((int) $device->getIpAddress()->getId()));
+        $this->assertTrue($this->addressExists(self::addressIdOf($hit->getIpAddress())));
+        $this->assertTrue($this->addressExists(self::addressIdOf($device->getIpAddress())));
         $this->assertTrue($this->addressExists((int) $linked->getId()));
         $this->assertFalse($this->addressExists((int) $unused->getId()));
 
@@ -58,6 +64,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
     /**
      * Leaves the newest addresses alone, even when no table uses them.
      * The highest ID depends on the tests run before, because a rollback does not take back an auto-increment value, so the expected message is worked out from it.
+     *
+     * @return void
      */
     public function testKeepsTheNewestAddresses(): void
     {
@@ -80,6 +88,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Keeps an address that only an archived page hit uses, indexes the archive table, and lets the hit be put back.
+     *
+     * @return void
      */
     public function testKeepsAnAddressOnlyAnArchivedRowUses(): void
     {
@@ -89,7 +99,7 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             $contact = $this->fixtureHelper->createContact('ip-archived@test.com');
             $hit     = $this->fixtureHelper->createPageHit($contact, $this->fixtureHelper->daysAgo(400));
             $hitId   = (int) $hit->getId();
-            $hitIp   = (int) $hit->getIpAddress()->getId();
+            $hitIp   = self::addressIdOf($hit->getIpAddress());
             $unused  = $this->fixtureHelper->createIpAddress('192.0.2.13');
 
             $archiveRun = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -115,10 +125,10 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             $connection   = $this->em->getConnection();
             $archiveTable = MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'page_hits';
 
-            $this->assertSame(1, (int) $connection->fetchOne(
+            $this->assertSame(1, DatabaseValue::toInt($connection->fetchOne(
                 "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table AND INDEX_NAME = 'housekeeping_ip_id'",
                 ['table' => $archiveTable]
-            ));
+            )));
             $this->assertSame(1, (int) $connection->executeStatement(
                 'INSERT INTO '.MAUTIC_TABLE_PREFIX.'page_hits SELECT * FROM '.$archiveTable.' WHERE id = :id',
                 ['id' => $hitId]
@@ -130,15 +140,17 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Counts a table as a user through its foreign key, even when the key cascades on delete.
+     *
+     * @return void
      */
     public function testCountsATableWithAnyKeyToIpAddresses(): void
     {
         $connection = $this->em->getConnection();
         $table      = MAUTIC_TABLE_PREFIX.'housekeeping_test_ip_user';
-        $idType     = (string) $connection->fetchOne(
+        $idType     = DatabaseValue::toText($connection->fetchOne(
             "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table AND COLUMN_NAME = 'id'",
             ['table' => MAUTIC_TABLE_PREFIX.'ip_addresses']
-        );
+        ));
 
         $connection->executeStatement('DROP TABLE IF EXISTS '.$table);
         $connection->executeStatement('CREATE TABLE '.$table.' (id INT UNSIGNED AUTO_INCREMENT NOT NULL PRIMARY KEY, ip_id '.$idType.' NOT NULL, CONSTRAINT '.$table.'_ip_id FOREIGN KEY (ip_id) REFERENCES '.MAUTIC_TABLE_PREFIX.'ip_addresses (id) ON DELETE CASCADE) ENGINE=InnoDB');
@@ -157,7 +169,7 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             $this->assertSame(0, $commandTester->getStatusCode());
             $this->assertTrue($this->addressExists((int) $used->getId()));
             $this->assertFalse($this->addressExists((int) $unused->getId()));
-            $this->assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM '.$table));
+            $this->assertSame(1, DatabaseValue::toInt($connection->fetchOne('SELECT COUNT(*) FROM '.$table)));
         } finally {
             $connection->executeStatement('DROP TABLE IF EXISTS '.$table);
         }
@@ -165,6 +177,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Stops before it deletes any address when a table that is not an archive has the address column with no foreign key, even with an index on it.
+     *
+     * @return void
      */
     public function testRejectsATableWithAnAddressColumnButNoForeignKey(): void
     {
@@ -193,6 +207,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Skips an address that an open transaction of another connection is linking to a contact, and deletes the rest.
+     *
+     * @return void
      */
     public function testSkipsAnAddressThatALiveTransactionIsUsing(): void
     {
@@ -227,6 +243,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Deletes in each slice only the addresses of its own blocks, and names the slice.
+     *
+     * @return void
      */
     public function testSliceOnlyTouchesItsOwnBlocks(): void
     {
@@ -261,6 +279,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Counts the unused addresses on a dry run and deletes none.
+     *
+     * @return void
      */
     public function testDryRunCountsWithoutDeleting(): void
     {
@@ -280,6 +300,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Copies every address it deletes to the archive table.
+     *
+     * @return void
      */
     public function testArchiveKeepsACopyOfEveryDeletedAddress(): void
     {
@@ -310,6 +332,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Deletes the lowest unused addresses up to the row limit, leaves the rest, and says the ID it stopped at.
+     *
+     * @return void
      */
     public function testStopsAtTheRowLimit(): void
     {
@@ -335,6 +359,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Leaves unused addresses alone in the run with no flags.
+     *
+     * @return void
      */
     public function testDefaultCleanupLeavesIpAddressesAlone(): void
     {
@@ -350,6 +376,8 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
 
     /**
      * Adds an address far above every other, so a run checks every address made before it.
+     *
+     * @return void
      */
     private function keepNewestPast(): void
     {
@@ -363,7 +391,21 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
      */
     private function maxAddressId(): int
     {
-        return (int) $this->em->getConnection()->fetchOne('SELECT MAX(id) FROM '.MAUTIC_TABLE_PREFIX.'ip_addresses');
+        return DatabaseValue::toNullableInt($this->em->getConnection()->fetchOne('SELECT MAX(id) FROM '.MAUTIC_TABLE_PREFIX.'ip_addresses')) ?? 0;
+    }
+
+    /**
+     * Reads the ID of an address that a test row points at.
+     *
+     * @param IpAddress|null $address the address
+     *
+     * @return int the address's ID
+     */
+    private static function addressIdOf(?IpAddress $address): int
+    {
+        self::assertNotNull($address);
+
+        return (int) $address->getId();
     }
 
     /**
@@ -385,7 +427,7 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
      */
     private function addressIds(): array
     {
-        return array_map(intval(...), $this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.'ip_addresses ORDER BY id'));
+        return DatabaseValue::toIntList($this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.'ip_addresses ORDER BY id'));
     }
 
     /**
@@ -395,11 +437,13 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
      */
     private function archivedAddressIds(): array
     {
-        return array_map(intval(...), $this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'ip_addresses ORDER BY id'));
+        return DatabaseValue::toIntList($this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'ip_addresses ORDER BY id'));
     }
 
     /**
      * Drops the archive tables these tests can create.
+     *
+     * @return void
      */
     private function dropArchiveTables(): void
     {

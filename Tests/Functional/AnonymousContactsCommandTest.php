@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\LeadBundle\Entity\Lead;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 
@@ -15,6 +16,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Prepares the fixture helper and starts each test without archive tables.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
@@ -23,12 +29,22 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->dropArchiveTables();
     }
 
+    /**
+     * Drops the archive tables and turns the phone field back into a field that is not a unique identifier.
+     *
+     * @return void
+     */
     protected function beforeTearDown(): void
     {
         $this->dropArchiveTables();
         $this->em->getConnection()->executeStatement('UPDATE '.MAUTIC_TABLE_PREFIX."lead_fields SET is_unique_identifer = 0 WHERE alias = 'phone'");
     }
 
+    /**
+     * Keeps an anonymous contact that has a value in a custom unique identifier field, and deletes one without it.
+     *
+     * @return void
+     */
     public function testKeepsAContactWithAValueInACustomIdentifierField(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -58,6 +74,8 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 
     /**
      * Keeps a contact whose email holds only a space on a connection whose collation pads spaces, and deletes one whose email is empty.
+     *
+     * @return void
      */
     public function testKeepsAContactWhoseIdentifierHoldsOnlySpaces(): void
     {
@@ -89,6 +107,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Deletes an old anonymous contact with its segment and event log rows, and keeps recent, identified, active, visiting and emailed contacts.
+     *
+     * @return void
+     */
     public function testDeletesOnlyAnonymousContactsThatWereNeverActive(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -135,6 +158,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Copies a deleted contact and the rows its cascade removes to the archive tables, so they can be put back.
+     *
+     * @return void
+     */
     public function testArchiveKeepsTheContactsAndTheirRowsSoTheyCanBePutBack(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -173,6 +201,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $this->countRows('lead_ips_xref', $oldId));
     }
 
+    /**
+     * Reports the contacts and cascade rows a run would remove, and keeps the contact and creates no archive table.
+     *
+     * @return void
+     */
     public function testDryRunCountsTheContactsAndTheirRowsAndChangesNothing(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -198,6 +231,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Leaves old anonymous contacts alone when the cleanup runs without the anonymous contacts option.
+     *
+     * @return void
+     */
     public function testIsNotPartOfTheDefaultCleanup(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -215,6 +253,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Warns in a dry run and stops an archived run when a failed campaign event row points at a cascade row of the batch.
+     *
+     * @return void
+     */
     public function testStopsWhenARowBelowACascadeTableWouldChangeWithoutACopy(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -249,6 +292,11 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects the anonymous contacts option when no batch size is given.
+     *
+     * @return void
+     */
     public function testNeedsABatchSize(): void
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -270,22 +318,24 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
      */
     private function countRows(string $table, int $contactId, string $column = 'lead_id'): int
     {
-        return (int) $this->em->getConnection()->fetchOne(
+        return DatabaseValue::toInt($this->em->getConnection()->fetchOne(
             'SELECT COUNT(*) FROM '.MAUTIC_TABLE_PREFIX.$table.' WHERE '.$column.' = ?',
             [$contactId]
-        );
+        ));
     }
 
     /**
      * Puts the archived contacts back, then their rows, the way the README describes.
+     *
+     * @return void
      */
     private function putBack(): void
     {
         $connection = $this->em->getConnection();
-        $columns    = implode(', ', $connection->fetchFirstColumn(
+        $columns    = implode(', ', DatabaseValue::toTextList($connection->fetchFirstColumn(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND EXTRA NOT LIKE '%GENERATED%' ORDER BY ORDINAL_POSITION",
             [MAUTIC_TABLE_PREFIX.'leads']
-        ));
+        )));
 
         $connection->executeStatement('INSERT INTO '.MAUTIC_TABLE_PREFIX.'leads ('.$columns.') SELECT '.$columns.' FROM '.$this->archiveTable('leads'));
 
@@ -325,14 +375,16 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 
     /**
      * Drops every archive table, so each test starts and ends without them.
+     *
+     * @return void
      */
     private function dropArchiveTables(): void
     {
         $connection = $this->em->getConnection();
-        $tables     = $connection->fetchFirstColumn(
+        $tables     = DatabaseValue::toTextList($connection->fetchFirstColumn(
             'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE ?',
             [MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'%']
-        );
+        ));
 
         foreach ($tables as $table) {
             $connection->executeStatement('DROP TABLE IF EXISTS '.$table);

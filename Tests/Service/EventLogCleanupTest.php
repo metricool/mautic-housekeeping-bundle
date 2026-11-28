@@ -9,6 +9,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Result;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -21,12 +22,20 @@ final class EventLogCleanupTest extends TestCase
     private const IDENTIFIER_FIELDS_SQL = "SELECT alias FROM prefix_table_lead_fields WHERE object = 'lead' AND is_unique_identifer = 1";
 
     /**
+     * Sends one count or delete query per chosen operation, logs each query, and returns the total message.
+     *
      * @dataProvider runProvider
      *
      * @param non-empty-array<string, bool>                                         $operations
      * @param array<array{0: string, 1: array<string, int>, 2: array<string, int>}> $queries
      * @param array<int>                                                            $countRows
+     * @param string                                                                $message    the message the run returns
+     * @param bool                                                                  $dryRun     true to count only
+     * @param int|null                                                              $campaignId the campaign to limit the campaign_lead_event_log cleanup to
+     *
+     * @return void
      */
+    #[DataProvider('runProvider')]
     public function testDeleteEventLogEntries(array $operations, array $queries, array $countRows, string $message, bool $dryRun, ?int $campaignId): void
     {
         $statements = [];
@@ -47,7 +56,8 @@ final class EventLogCleanupTest extends TestCase
                 $query     = array_shift($queries);
                 $statement = array_shift($statements);
 
-                self::assertCount(3, $query);
+                self::assertNotNull($query);
+                self::assertNotNull($statement);
                 self::assertSame($sql, $query[0]);
                 self::assertSame($params, $query[1]);
                 self::assertSame($types, $query[2]);
@@ -68,7 +78,7 @@ final class EventLogCleanupTest extends TestCase
             ->method('writeln')
             ->willReturnCallback(static function (string $loggedQuery) use (&$loggedQueries): void {
                 $expected = array_shift($loggedQueries);
-                self::assertCount(1, $expected);
+                self::assertNotNull($expected);
                 self::assertSame($loggedQuery, $expected[0]);
             });
 
@@ -83,8 +93,18 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Leaves out the page_hits rows of the excluded emails and still deletes the hits that have no email.
+     *
      * @dataProvider pageHitsExcludeEmailsProvider
+     *
+     * @param bool   $dryRun       true to count only
+     * @param string $sql          the query the run should send
+     * @param string $resultMethod the result method that gives the row count
+     * @param string $message      the message the run returns
+     *
+     * @return void
      */
+    #[DataProvider('pageHitsExcludeEmailsProvider')]
     public function testExcludeEmailsOnPageHitsStillDeletesHitsWithoutEmail(bool $dryRun, string $sql, string $resultMethod, string $message): void
     {
         $statement = $this->createMock(Result::class);
@@ -114,6 +134,11 @@ final class EventLogCleanupTest extends TestCase
         );
     }
 
+    /**
+     * Lists a dry run and a real run with the query and message each one gives.
+     *
+     * @return \Generator<string, array{0: bool, 1: string, 2: string, 3: string}>
+     */
     public static function pageHitsExcludeEmailsProvider(): \Generator
     {
         yield 'dry run' => [
@@ -131,6 +156,11 @@ final class EventLogCleanupTest extends TestCase
         ];
     }
 
+    /**
+     * Lists dry and real runs of the operations, with and without a campaign, with the queries and message each one gives.
+     *
+     * @return \Generator<string, array{0: non-empty-array<string, bool>, 1: array<array{0: string, 1: array<string, int>, 2: array<string, int>}>, 2: array<int>, 3: string, 4: bool, 5: int|null}>
+     */
     public static function runProvider(): \Generator
     {
         $daysOld = 4;
@@ -449,11 +479,19 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Works through the rows in batches by ID, each locked and written in its own transaction, and stops at the row limit.
+     *
      * @dataProvider batchProvider
      *
      * @param non-empty-array<string, bool>                                                                            $operations
      * @param list<array{0: string, 1: array<string, int|list<int>>, 2: array<string, int>, 3: list<string|null>|int}> $calls
+     * @param string                                                                                                   $message    the message the run returns
+     * @param int|null                                                                                                 $maxRows    the row limit, none when null
+     * @param int                                                                                                      $batchSize  the batch size
+     *
+     * @return void
      */
+    #[DataProvider('batchProvider')]
     public function testBatchSizeProcessesRowsInBatches(array $operations, array $calls, string $message, ?int $maxRows = null, int $batchSize = 2): void
     {
         $batches    = count(array_filter($calls, static fn (array $call): bool => str_contains($call[0], 'FOR UPDATE')));
@@ -469,6 +507,7 @@ final class EventLogCleanupTest extends TestCase
             ->willReturnCallback(function (string $sql, array $params, array $types) use (&$calls): Result {
                 $call = array_shift($calls);
 
+                self::assertNotNull($call);
                 self::assertSame($call[0], $sql);
                 self::assertSame($call[1], $params);
                 self::assertSame($call[2], $types);
@@ -497,6 +536,11 @@ final class EventLogCleanupTest extends TestCase
         );
     }
 
+    /**
+     * Lists batch runs with the queries each one sends, the message it returns, and its row limit and batch size when set.
+     *
+     * @return \Generator<string, array{0: non-empty-array<string, bool>, 1: list<array{0: string, 1: array<string, int|list<int>>, 2: array<string, int>, 3: list<string|null>|int}>, 2: string, 3?: int, 4?: int}>
+     */
     public static function batchProvider(): \Generator
     {
         $probeTypes  = ['daysOld' => \PDO::PARAM_INT, 'probeId' => \PDO::PARAM_INT];
@@ -709,6 +753,11 @@ final class EventLogCleanupTest extends TestCase
         ];
     }
 
+    /**
+     * Rolls the batch back and stops when the delete removes a different number of rows than it locked.
+     *
+     * @return void
+     */
     public function testPlainBatchRollsBackWhenTheWriteDiffersFromTheLock(): void
     {
         $writeTypes = ['daysOld' => \PDO::PARAM_INT, 'fromId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT];
@@ -728,8 +777,17 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Rejects a row limit or an archive run without a batch size, and a row limit of zero, before any query.
+     *
      * @dataProvider invalidBatchGuardProvider
+     *
+     * @param int|null $batchSize the batch size
+     * @param int|null $maxRows   the row limit
+     * @param bool     $archive   true to copy each deleted row first
+     *
+     * @return void
      */
+    #[DataProvider('invalidBatchGuardProvider')]
     public function testRejectsAnInvalidRowLimitOrArchiveBeforeTouchingTheDatabase(?int $batchSize, ?int $maxRows, bool $archive): void
     {
         $connection = $this->createMock(Connection::class);
@@ -743,6 +801,11 @@ final class EventLogCleanupTest extends TestCase
         $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->createStub(OutputInterface::class), null, $batchSize, $maxRows, $archive);
     }
 
+    /**
+     * Lists the batch size, row limit and archive settings that cannot run together.
+     *
+     * @return \Generator<string, array{0: int|null, 1: int|null, 2: bool}>
+     */
     public static function invalidBatchGuardProvider(): \Generator
     {
         yield 'row limit without a batch size' => [null, 10, false];
@@ -753,11 +816,18 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Copies each batch to its archive table, with the child rows its cascade removes, in the same transaction as the write.
+     *
      * @dataProvider archiveProvider
      *
      * @param non-empty-array<string, bool>                                                    $operations
      * @param list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}> $calls
+     * @param int                                                                              $transactions how many transactions begin and commit
+     * @param string                                                                           $message      the message the run returns
+     *
+     * @return void
      */
+    #[DataProvider('archiveProvider')]
     public function testArchiveCopiesEachBatchInTheSameTransactionAsTheWrite(array $operations, array $calls, int $transactions, string $message): void
     {
         $connection = $this->createArchiveConnection($calls, $transactions, $transactions, 0);
@@ -768,6 +838,11 @@ final class EventLogCleanupTest extends TestCase
         );
     }
 
+    /**
+     * Lists archive runs of email_stats and of email_stats_tokens with the queries each one sends and the message it returns.
+     *
+     * @return \Generator<string, array{0: non-empty-array<string, bool>, 1: list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}>, 2: int, 3: string}>
+     */
     public static function archiveProvider(): \Generator
     {
         $noRows      = [null, null];
@@ -839,10 +914,16 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Rolls the batch back and stops when an archive copy holds a different number of rows than were written or locked.
+     *
      * @dataProvider mismatchedCopyProvider
      *
      * @param list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}> $calls
+     * @param string                                                                           $error the message the run stops with
+     *
+     * @return void
      */
+    #[DataProvider('mismatchedCopyProvider')]
     public function testArchiveRollsTheBatchBackWhenACountDiffers(array $calls, string $error): void
     {
         $connection = $this->createArchiveConnection($calls, 1, 0, 1);
@@ -853,6 +934,11 @@ final class EventLogCleanupTest extends TestCase
         $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->createStub(OutputInterface::class), null, 2, null, true);
     }
 
+    /**
+     * Lists archive copies whose row count differs from the write or the lock, with the error each one gives.
+     *
+     * @return \Generator<string, array{0: list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}>, 1: string}>
+     */
     public static function mismatchedCopyProvider(): \Generator
     {
         $batchTypes = ['batchIds' => ArrayParameterType::INTEGER];
@@ -902,10 +988,16 @@ final class EventLogCleanupTest extends TestCase
     }
 
     /**
+     * Rejects an archive run before any write when the archive copy could not bring back everything the delete changes.
+     *
      * @dataProvider unarchivableProvider
      *
      * @param list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}> $calls
+     * @param string                                                                           $error the message the run stops with
+     *
+     * @return void
      */
+    #[DataProvider('unarchivableProvider')]
     public function testArchiveRejectsATableWhoseDeleteItCouldNotUndo(array $calls, string $error): void
     {
         $connection = $this->createArchiveConnection($calls, 0, 0, 0);
@@ -916,6 +1008,11 @@ final class EventLogCleanupTest extends TestCase
         $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->createStub(OutputInterface::class), null, 2, null, true);
     }
 
+    /**
+     * Lists the keys and archive tables that stop an archive run, with the error each one gives.
+     *
+     * @return \Generator<string, array{0: list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}>, 1: string}>
+     */
     public static function unarchivableProvider(): \Generator
     {
         $range     = ['SELECT MIN(id), MAX(id) FROM prefix_table_page_hits', [], [], [null, null]];
@@ -988,6 +1085,11 @@ final class EventLogCleanupTest extends TestCase
         ];
     }
 
+    /**
+     * Counts with one query on a dry run, leaving the batch size, row limit and archive out.
+     *
+     * @return void
+     */
     public function testBatchSizeIsIgnoredOnDryRun(): void
     {
         $statement = $this->createMock(Result::class);
@@ -1017,6 +1119,8 @@ final class EventLogCleanupTest extends TestCase
 
     /**
      * Counts as anonymous only the contacts whose every identifier field is NULL or empty, so a value of only spaces keeps the contact.
+     *
+     * @return void
      */
     public function testAnonymousContactsCountOnlyEmptyIdentifiersAsEmpty(): void
     {
@@ -1041,7 +1145,10 @@ final class EventLogCleanupTest extends TestCase
      * @dataProvider selfKeyProvider
      *
      * @param string $deleteRule what a delete of a contact does to the contacts that point at it
+     *
+     * @return void
      */
+    #[DataProvider('selfKeyProvider')]
     public function testAnonymousContactsRejectAKeyFromLeadsToItself(string $deleteRule): void
     {
         $keysTypes  = ['table' => \PDO::PARAM_STR];
@@ -1073,6 +1180,8 @@ final class EventLogCleanupTest extends TestCase
 
     /**
      * Rejects, without --archive and before anything is written, a key from another database on a table that the contact cascade reaches two levels down, reading each table once.
+     *
+     * @return void
      */
     public function testAnonymousContactsRejectAKeyFromAnotherDatabaseBelowTheCascade(): void
     {
@@ -1109,7 +1218,10 @@ final class EventLogCleanupTest extends TestCase
      * @dataProvider cascadeBackProvider
      *
      * @param string $deleteRule what a delete in the reached table does to the contacts that point at it
+     *
+     * @return void
      */
+    #[DataProvider('cascadeBackProvider')]
     public function testAnonymousContactsRejectAKeyFromLeadsIntoTheCascade(string $deleteRule): void
     {
         $keysTypes  = ['table' => \PDO::PARAM_STR];
@@ -1146,6 +1258,11 @@ final class EventLogCleanupTest extends TestCase
      * Returns a connection that expects these queries in this order and answers each with the value given for it.
      *
      * @param list<array{0: string, 1: array<string, mixed>, 2: array<string, int>, 3: mixed}> $calls
+     * @param int                                                                              $begins    how many transactions begin
+     * @param int                                                                              $commits   how many transactions commit
+     * @param int                                                                              $rollBacks how many transactions roll back
+     *
+     * @return Connection the mocked connection
      */
     private function createArchiveConnection(array $calls, int $begins, int $commits, int $rollBacks): Connection
     {
@@ -1161,6 +1278,7 @@ final class EventLogCleanupTest extends TestCase
             ->willReturnCallback(function (string $sql, array $params, array $types) use (&$calls): Result {
                 $call = array_shift($calls);
 
+                self::assertNotNull($call);
                 self::assertSame($call[0], $sql);
                 self::assertSame($call[1], $params);
                 self::assertSame($call[2], $types);
@@ -1184,6 +1302,13 @@ final class EventLogCleanupTest extends TestCase
         return $connection;
     }
 
+    /**
+     * Returns the cleanup service on this connection, with the plugin published.
+     *
+     * @param Connection $connection the mocked connection
+     *
+     * @return EventLogCleanup the service
+     */
     private function createEventLogCleanup(Connection $connection): EventLogCleanup
     {
         $config = $this->createMock(Config::class);

@@ -12,6 +12,11 @@ final class EmailStatTokensDefaultTest extends MauticMysqlTestCase
 {
     protected $useCleanupRollback = false;
 
+    /**
+     * Keeps the tokens of a saved email stat when the option to empty them is left at its default.
+     *
+     * @return void
+     */
     public function testTokensAreStoredByDefault(): void
     {
         $fixtureHelper = new FixtureHelper($this->em);

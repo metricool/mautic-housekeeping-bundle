@@ -7,6 +7,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Service;
 use Doctrine\DBAL\ArrayParameterType;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Support\ScriptedConnection;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class EventLogCleanupCountValuesTest extends TestCase
@@ -133,6 +134,7 @@ final class EventLogCleanupCountValuesTest extends TestCase
      *
      * @return void
      */
+    #[Group('new-rejection')]
     public function testStopsBeforeAnyLockOnASelectedIdThatIsNotANumber(): void
     {
         $connection = $this->scriptedConnection([
@@ -153,6 +155,7 @@ final class EventLogCleanupCountValuesTest extends TestCase
      *
      * @return void
      */
+    #[Group('new-rejection')]
     public function testStopsOnAProbeThatIsNotAFlag(): void
     {
         $connection = $this->scriptedConnection([
@@ -173,6 +176,7 @@ final class EventLogCleanupCountValuesTest extends TestCase
      *
      * @return void
      */
+    #[Group('new-rejection')]
     public function testStopsADryRunWhoseCountIsNull(): void
     {
         $connection = $this->scriptedConnection([

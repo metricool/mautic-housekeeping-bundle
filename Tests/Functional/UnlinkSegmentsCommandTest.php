@@ -7,6 +7,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\EmailBundle\Entity\Email;
 use Mautic\EmailBundle\Entity\Stat as EmailStat;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 
@@ -16,6 +17,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Prepares the fixture helper and starts each test without the archive table for segment links.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
@@ -24,11 +30,21 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->dropArchiveTable();
     }
 
+    /**
+     * Drops the archive table for segment links after each test.
+     *
+     * @return void
+     */
     protected function beforeTearDown(): void
     {
         $this->dropArchiveTable();
     }
 
+    /**
+     * Removes the segment links of a closed email whose stats are deleted, and keeps them in the archive table.
+     *
+     * @return void
+     */
     public function testRemovesTheSegmentsOfAnEmailWhoseStatsAreDeleted(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -61,6 +77,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the segment links of a closed email whose stats are all too recent to delete.
+     *
+     * @return void
+     */
     public function testKeepsTheSegmentsOfAClosedEmailThatLosesNoStats(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -86,6 +107,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats and segment links of a closed A/B variant while its parent email is still published.
+     *
+     * @return void
+     */
     public function testKeepsTheStatsOfAClosedVariantWhileItsParentIsOpen(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -115,6 +141,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats and segment links of a parent email and its translation when the run excludes the parent.
+     *
+     * @return void
+     */
     public function testKeepsTheWholeFamilyWhenOneOfItsEmailsIsExcluded(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -147,6 +178,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Deletes the stats and segment links of a variant once its parent is closed, although an earlier dry run kept them.
+     *
+     * @return void
+     */
     public function testARunDoesNotKeepTheConditionsOfAnEarlierRun(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -185,6 +221,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $secondRun->getStatusCode());
     }
 
+    /**
+     * Removes the segment links of a closed parent email and of its closed translation when the translation loses its stats.
+     *
+     * @return void
+     */
     public function testRemovesTheSegmentsOfEveryEmailInAClosedFamily(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -211,6 +252,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Counts the segment links a dry run would remove, and changes no stat, link or archive table.
+     *
+     * @return void
+     */
     public function testDryRunCountsTheLinksAndChangesNothing(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -237,6 +283,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Deletes the old stats but keeps the segment links of a closed email when the option is not given.
+     *
+     * @return void
+     */
     public function testLeavesTheSegmentsAloneWithoutTheOption(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -260,6 +311,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects the option when the run has no email stats cleanup.
+     *
+     * @return void
+     */
     public function testNeedsEmailStats(): void
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -272,6 +328,11 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects the option when the run has no batch size.
+     *
+     * @return void
+     */
     public function testNeedsABatchSize(): void
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -292,7 +353,7 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
      */
     private function segmentIdsOf(Email $email): array
     {
-        return array_map(intval(...), $this->em->getConnection()->fetchFirstColumn(
+        return DatabaseValue::toIntList($this->em->getConnection()->fetchFirstColumn(
             'SELECT leadlist_id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::EMAIL_LIST_XREF.' WHERE email_id = ? ORDER BY leadlist_id',
             [(int) $email->getId()]
         ));
@@ -310,7 +371,7 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
         }
 
         return array_map(
-            static fn (array $row): array => [(int) $row[0], (int) $row[1]],
+            static fn (array $row): array => [DatabaseValue::toInt($row[0]), DatabaseValue::toInt($row[1])],
             $this->em->getConnection()->fetchAllNumeric('SELECT email_id, leadlist_id FROM '.$this->archiveTable().' ORDER BY email_id, leadlist_id')
         );
     }
@@ -340,6 +401,8 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
 
     /**
      * Drops the archive table for segment links, so each test starts and ends without it.
+     *
+     * @return void
      */
     private function dropArchiveTable(): void
     {

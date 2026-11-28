@@ -9,6 +9,7 @@ use Mautic\EmailBundle\Entity\Stat as EmailStat;
 use Mautic\EmailBundle\Entity\StatDevice;
 use Mautic\LeadBundle\Entity\LeadEventLog;
 use Mautic\PageBundle\Entity\Hit;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 
@@ -18,6 +19,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Prepares the fixture helper for each test.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
@@ -25,6 +31,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->fixtureHelper = new FixtureHelper($this->em);
     }
 
+    /**
+     * Deletes old page hits batch by batch and keeps the hits of an excluded email and the recent ones.
+     *
+     * @return void
+     */
     public function testPageHitsKeepsExcludedEmailsAcrossBatches(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -61,6 +72,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops the batched delete at the first recent page hit and keeps the old hit that comes after it.
+     *
+     * @return void
+     */
     public function testStopsAtTheFirstNewerRowAndLeavesLaterOldRowsForALaterRun(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -91,6 +107,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops after the row limit of the run and keeps the old page hits beyond it.
+     *
+     * @return void
+     */
     public function testStopsAtTheRowLimitAndLeavesTheRestForTheNextRun(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -125,6 +146,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Copies a deleted email stat and every device row its cascade removes to the archive tables.
+     *
+     * @return void
+     */
     public function testArchiveKeepsACopyOfEveryDeletedRowAndOfTheRowsItsCascadeRemoves(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -160,6 +186,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->dropArchiveTables();
     }
 
+    /**
+     * Deletes old event log rows of the listed object batch by batch and keeps rows of other objects and recent ones.
+     *
+     * @return void
+     */
     public function testLeadObjectKeepsOtherObjectsAcrossBatches(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -191,6 +222,11 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Deletes old email stats of closed and expired emails batch by batch and keeps those of excluded and open emails.
+     *
+     * @return void
+     */
     public function testEmailStatsKeepsExcludedAndOpenEmailsAcrossBatches(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -236,13 +272,22 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Returns the IDs held in the archive table of a table, in order.
+     *
+     * @param string $table the archived table without the prefix
+     *
      * @return list<int>
      */
     private function archivedIds(string $table): array
     {
-        return array_map(intval(...), $this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.$table.' ORDER BY id'));
+        return DatabaseValue::toIntList($this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.$table.' ORDER BY id'));
     }
 
+    /**
+     * Drops the archive tables of email stats, their devices and their replies.
+     *
+     * @return void
+     */
     private function dropArchiveTables(): void
     {
         foreach (['email_stats', 'email_stats_devices', 'email_stat_replies'] as $table) {

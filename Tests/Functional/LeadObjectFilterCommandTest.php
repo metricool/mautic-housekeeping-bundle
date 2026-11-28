@@ -15,6 +15,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Prepares the fixture helper for each test.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
@@ -22,6 +27,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
         $this->fixtureHelper = new FixtureHelper($this->em);
     }
 
+    /**
+     * Deletes old event log rows of the listed object and keeps rows of other objects and recent ones.
+     *
+     * @return void
+     */
     public function testDeletesOnlyTheListedObject(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -51,6 +61,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Deletes old event log rows of every object in a comma separated list and keeps rows of other objects.
+     *
+     * @return void
+     */
     public function testAcceptsSeveralObjects(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -74,6 +89,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
         $this->assertEquals($keptLog->getId(), $logs[0]->getId());
     }
 
+    /**
+     * Cleans only the lead event log when the object option is given, and keeps old page hits.
+     *
+     * @return void
+     */
     public function testImpliesOnlyTheLeadEventLog(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -95,6 +115,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
         $this->assertCount(1, $this->em->getRepository(Hit::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Counts only the rows of the listed object in a dry run and deletes nothing.
+     *
+     * @return void
+     */
     public function testDryRunCountsOnlyTheListedObject(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -118,6 +143,11 @@ final class LeadObjectFilterCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('This is a dry run', $commandTester->getDisplay());
     }
 
+    /**
+     * Rejects an object option that holds no object name and deletes nothing.
+     *
+     * @return void
+     */
     public function testEmptyValueStopsWithoutDeleting(): void
     {
         $this->fixtureHelper->enablePlugin();

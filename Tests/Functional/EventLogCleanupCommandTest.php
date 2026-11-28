@@ -11,6 +11,7 @@ use Mautic\EmailBundle\Entity\StatDevice;
 use Mautic\LeadBundle\Entity\LeadEventLog;
 use Mautic\PageBundle\Entity\Hit;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 {
@@ -18,17 +19,24 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Creates the fixture helper on the test's entity manager.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
         $this->fixtureHelper = new FixtureHelper($this->em);
     }
 
-    // ========== Plugin State Tests ==========
-
+    /**
+     * Prints that Housekeeping is not enabled when the plugin is turned off.
+     *
+     * @return void
+     */
     public function testCommandReturnsMessageWhenPluginDisabled(): void
     {
-        // Plugin is not enabled by default
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old' => 30,
         ]);
@@ -37,8 +45,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('Mautic Housekeeping is currently not enabled', $output);
     }
 
-    // ========== Default Behavior Tests ==========
-
+    /**
+     * Cleans every table except email stat tokens when no table option is given, keeping the contact's last campaign event log.
+     *
+     * @return void
+     */
     public function testDefaultBehaviorCleansAllTablesExceptTokens(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -46,7 +57,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact  = $this->fixtureHelper->createContact('default@test.com');
         $campaign = $this->fixtureHelper->createCampaign('Test Campaign');
 
-        // Create realistic campaign structure: condition event followed by action event
         $conditionEvent = $this->fixtureHelper->createCampaignEvent(
             $campaign,
             'Has valid email address',
@@ -61,16 +71,13 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
             $conditionEvent
         );
 
-        // Create old records (400 days old)
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create multiple campaign logs for multiple events (no rotation, realistic scenario)
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $conditionEvent, $oldDate);
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $actionEvent, $oldDate);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
         $this->fixtureHelper->createPageHit($contact, $oldDate);
 
-        // Create email with unpublished status
         $email = $this->fixtureHelper->createEmail('Old Email', false);
         $stat  = $this->fixtureHelper->createEmailStat($contact, $email, $oldDate, ['token1' => 'value1']);
         $this->fixtureHelper->createEmailStatDevice($stat, $oldDate);
@@ -79,34 +86,33 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // campaign_lead_event_log should have only 1 remaining (the MAX(id) per lead+campaign is preserved)
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]));
         $this->assertCount(0, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
         $this->assertCount(0, $this->em->getRepository(Hit::class)->findBy(['lead' => $contact->getId()]));
 
-        // Email stats should be deleted for unpublished emails
         $emailStats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(0, $emailStats);
 
-        // Email stat device should also be deleted (stat was for unpublished email)
         $this->assertCount(0, $this->em->getRepository(StatDevice::class)->findBy(['stat' => $stat->getId()]));
 
-        // Tokens should NOT be affected (default behavior excludes tokens)
         $output = $commandTester->getDisplay();
         $this->assertStringNotContainsString('email_stats_tokens', $output);
     }
 
+    /**
+     * Deletes contact event logs older than 365 days by default and keeps newer ones.
+     *
+     * @return void
+     */
     public function testDaysOldDefaultIs365(): void
     {
         $this->fixtureHelper->enablePlugin();
 
         $contact = $this->fixtureHelper->createContact('days-old@test.com');
 
-        // Create record at 364 days (should NOT be deleted with default 365)
         $recentDate = $this->fixtureHelper->daysAgo(364);
         $this->fixtureHelper->createLeadEventLog($contact, $recentDate);
 
-        // Create record at 366 days (should be deleted with default 365)
         $oldDate = $this->fixtureHelper->daysAgo(366);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
@@ -114,24 +120,24 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only one record should remain (the 364 day old one)
         $logs = $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $logs);
     }
 
-    // ========== Days-Old Parameter Tests ==========
-
+    /**
+     * Deletes contact event logs older than the age given in --days-old and keeps newer ones.
+     *
+     * @return void
+     */
     public function testDaysOldParameterAffectsThreshold(): void
     {
         $this->fixtureHelper->enablePlugin();
 
         $contact = $this->fixtureHelper->createContact('threshold@test.com');
 
-        // Create record at 25 days (should NOT be deleted with 30 day threshold)
         $recentDate = $this->fixtureHelper->daysAgo(25);
         $this->fixtureHelper->createLeadEventLog($contact, $recentDate);
 
-        // Create record at 35 days (should be deleted with 30 day threshold)
         $oldDate = $this->fixtureHelper->daysAgo(35);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
@@ -142,13 +148,15 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only one record should remain (the 25 day old one)
         $logs = $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $logs);
     }
 
-    // ========== Dry-Run Tests ==========
-
+    /**
+     * Keeps every old contact event log on a dry run.
+     *
+     * @return void
+     */
     public function testDryRunDoesNotDeleteRecords(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -166,11 +174,15 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Record should still exist
         $logs = $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $logs);
     }
 
+    /**
+     * Reports on a dry run how many contact event logs would have been deleted.
+     *
+     * @return void
+     */
     public function testDryRunShowsCorrectCount(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -178,7 +190,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('dryrun-count@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create 3 records
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
@@ -195,8 +206,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('This is a dry run', $output);
     }
 
-    // ========== Individual Table Flag Tests ==========
-
+    /**
+     * Cleans only campaign event logs when --campaign-lead is given, keeping the last one and every contact event log.
+     *
+     * @return void
+     */
     public function testCampaignLeadFlagOnlyAffectsCampaignLeadEventLog(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -206,7 +220,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $event    = $this->fixtureHelper->createCampaignEvent($campaign);
         $oldDate  = $this->fixtureHelper->daysAgo(400);
 
-        // Create multiple campaign logs (the query preserves MAX(id) per lead+campaign)
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 1);
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 2);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
@@ -218,13 +231,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // campaign_lead_event_log should have 1 remaining (the MAX(id) is preserved)
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]));
 
-        // lead_event_log should still have record
         $this->assertCount(1, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Cleans only contact event logs when --lead is given and keeps campaign event logs.
+     *
+     * @return void
+     */
     public function testLeadFlagOnlyAffectsLeadEventLog(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -234,7 +250,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $event    = $this->fixtureHelper->createCampaignEvent($campaign);
         $oldDate  = $this->fixtureHelper->daysAgo(400);
 
-        // Create records in both tables
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
@@ -245,13 +260,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // lead_event_log should be empty
         $this->assertCount(0, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
 
-        // campaign_lead_event_log should still have record
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Deletes old email stats and their device rows when --email-stats is given, and keeps contact event logs.
+     *
+     * @return void
+     */
     public function testEmailStatsFlagCleansEmailStatsAndDevices(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -259,12 +277,10 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('email-stats@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create unpublished email with stats and devices
         $email = $this->fixtureHelper->createEmail('Unpublished Email', false);
         $stat  = $this->fixtureHelper->createEmailStat($contact, $email, $oldDate);
         $this->fixtureHelper->createEmailStatDevice($stat, $oldDate);
 
-        // Also create lead_event_log (should NOT be deleted)
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -274,18 +290,20 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Email stats should be deleted
         $this->assertCount(0, $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]));
 
-        // Email stat devices should also be deleted
         $this->assertCount(0, $this->em->getRepository(StatDevice::class)->findBy(['stat' => $stat->getId()]));
         $output = $commandTester->getDisplay();
         $this->assertStringContainsString('email_stats_devices', $output);
 
-        // lead_event_log should still exist
         $this->assertCount(1, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Deletes only old page hits when --page-hits is given and keeps contact event logs.
+     *
+     * @return void
+     */
     public function testPageHitsFlagOnlyAffectsPageHits(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -293,7 +311,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('page-hits@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create page hit and lead_event_log
         $this->fixtureHelper->createPageHit($contact, $oldDate);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
@@ -304,13 +321,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Page hits should be deleted
         $this->assertCount(0, $this->em->getRepository(Hit::class)->findBy(['lead' => $contact->getId()]));
 
-        // lead_event_log should still exist
         $this->assertCount(1, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Sets the tokens of old email stats to NULL when --email-stats-tokens is given, keeping the stats themselves.
+     *
+     * @return void
+     */
     public function testEmailStatsTokensFlagOnlySetsTokensToNull(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -318,7 +338,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('tokens@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create email stat with tokens
         $email = $this->fixtureHelper->createEmail('Tokens Test Email', true);
         $this->fixtureHelper->createEmailStat($contact, $email, $oldDate, ['token1' => 'value1', 'token2' => 'value2']);
 
@@ -329,7 +348,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Email stat should still exist but tokens should be null
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
         $this->assertNull($stats[0]->getTokens());
@@ -339,8 +357,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('set to NULL', $output);
     }
 
-    // ========== Flag Combination Tests ==========
-
+    /**
+     * Rejects --email-stats-tokens combined with --campaign-lead and exits with code 1.
+     *
+     * @return void
+     */
     public function testTokensFlagCannotCombineWithCampaignLead(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -351,13 +372,17 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         ]);
 
         $output = $commandTester->getDisplay();
-        // Note: the error message uses curly quotes (")
         $this->assertStringContainsString('combination of', $output);
         $this->assertStringContainsString('flag', $output);
         $this->assertStringContainsString('not supported', $output);
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects --email-stats-tokens combined with --lead and exits with code 1.
+     *
+     * @return void
+     */
     public function testTokensFlagCannotCombineWithLead(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -368,13 +393,17 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         ]);
 
         $output = $commandTester->getDisplay();
-        // Note: the error message uses curly quotes (")
         $this->assertStringContainsString('combination of', $output);
         $this->assertStringContainsString('flag', $output);
         $this->assertStringContainsString('not supported', $output);
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects --email-stats-tokens combined with --email-stats and exits with code 1.
+     *
+     * @return void
+     */
     public function testTokensFlagCannotCombineWithEmailStats(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -385,13 +414,17 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         ]);
 
         $output = $commandTester->getDisplay();
-        // Note: the error message uses curly quotes (")
         $this->assertStringContainsString('combination of', $output);
         $this->assertStringContainsString('flag', $output);
         $this->assertStringContainsString('not supported', $output);
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Accepts --email-stats-tokens with --dry-run, reporting the tokens that would be set to NULL and leaving them in place.
+     *
+     * @return void
+     */
     public function testTokensFlagCanCombineWithDryRun(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -409,7 +442,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Token should NOT be nullified (dry run)
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
         $this->assertNotNull($stats[0]->getTokens());
@@ -420,6 +452,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Cleans campaign and contact event logs together when both options are given, and leaves page hits alone.
+     *
+     * @return void
+     */
     public function testMultipleTableFlagsCanCombine(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -429,7 +466,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $event    = $this->fixtureHelper->createCampaignEvent($campaign);
         $oldDate  = $this->fixtureHelper->daysAgo(400);
 
-        // Create multiple campaign logs (the query preserves MAX(id) per lead+campaign)
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 1);
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 2);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
@@ -443,17 +479,17 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // campaign_lead_event_log should have 1 remaining (the MAX(id) is preserved)
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]));
-        // lead_event_log should be empty
         $this->assertCount(0, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
 
-        // Page hits should still exist (not selected)
         $this->assertCount(1, $this->em->getRepository(Hit::class)->findBy(['lead' => $contact->getId()]));
     }
 
-    // ========== Campaign ID Filter Tests ==========
-
+    /**
+     * Cleans the campaign event logs of the campaign given in --cmp-id only.
+     *
+     * @return void
+     */
     public function testCampaignIdFilterOnlyAffectsSpecificCampaign(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -465,10 +501,8 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $event2    = $this->fixtureHelper->createCampaignEvent($campaign2);
         $oldDate   = $this->fixtureHelper->daysAgo(400);
 
-        // Create multiple logs for campaign 1 (the query preserves MAX(id) per lead+campaign)
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign1, $event1, $oldDate, 1);
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign1, $event1, $oldDate, 2);
-        // Create log for campaign 2
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign2, $event2, $oldDate);
 
         $this->testSymfonyCommand('mautic:housekeeping', [
@@ -478,13 +512,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Campaign 1 should have 1 remaining (the MAX(id) is preserved)
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['campaign' => $campaign1->getId()]));
 
-        // Campaign 2 logs should remain unchanged
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['campaign' => $campaign2->getId()]));
     }
 
+    /**
+     * Treats --cmp-id as --campaign-lead, cleaning campaign event logs and keeping contact event logs.
+     *
+     * @return void
+     */
     public function testCampaignIdImpliesCampaignLeadFlag(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -494,12 +531,10 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $event    = $this->fixtureHelper->createCampaignEvent($campaign);
         $oldDate  = $this->fixtureHelper->daysAgo(400);
 
-        // Create multiple campaign lead event logs (the query preserves MAX(id) per lead+campaign)
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 1);
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $event, $oldDate, 2);
         $this->fixtureHelper->createLeadEventLog($contact, $oldDate);
 
-        // Use --cmp-id without --campaign-lead
         $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old' => 30,
             '--cmp-id'   => $campaign->getId(),
@@ -507,15 +542,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Campaign lead event log should have 1 remaining (the MAX(id) is preserved, --cmp-id implies --campaign-lead)
         $this->assertCount(1, $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]));
 
-        // Regular lead event log should remain (only campaign_lead was implied)
         $this->assertCount(1, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
-    // ========== Preservation Logic Tests ==========
-
+    /**
+     * Keeps only the last campaign event log of a contact who went through the campaign several times.
+     *
+     * @return void
+     */
     public function testPreservesLastEventPerCampaignLeadCombinationWithRotations(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -524,7 +560,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $campaign = $this->fixtureHelper->createCampaign('Preserve Campaign Rotation');
         $event    = $this->fixtureHelper->createCampaignEvent($campaign);
 
-        // Create multiple old logs for the same lead+campaign combination with different rotations
         $oldDate1 = $this->fixtureHelper->daysAgo(400);
         $oldDate2 = $this->fixtureHelper->daysAgo(401);
         $oldDate3 = $this->fixtureHelper->daysAgo(402);
@@ -540,12 +575,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only the latest log (highest ID) should remain
         $logs = $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $logs);
         $this->assertEquals($log3->getId(), $logs[0]->getId());
     }
 
+    /**
+     * Keeps only the last campaign event log of a contact who passed several events of a campaign once.
+     *
+     * @return void
+     */
     public function testPreservesLastEventLogWithMultipleEventsNoRotation(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -553,7 +592,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact  = $this->fixtureHelper->createContact('preserve-multi-events@test.com');
         $campaign = $this->fixtureHelper->createCampaign('Multi Event Campaign');
 
-        // Create realistic campaign structure: condition event followed by action event
         $conditionEvent = $this->fixtureHelper->createCampaignEvent(
             $campaign,
             'Has valid email address',
@@ -568,7 +606,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
             $conditionEvent
         );
 
-        // Create old logs - both events triggered for the contact (rotation=1, no restart)
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
         $this->fixtureHelper->createCampaignLeadEventLog($contact, $campaign, $conditionEvent, $oldDate);
@@ -581,12 +618,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only the last log (highest ID) should remain per lead+campaign
         $logs = $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $logs);
         $this->assertEquals($lastLog->getId(), $logs[0]->getId());
     }
 
+    /**
+     * Keeps the last campaign event log of each contact when several contacts passed several events.
+     *
+     * @return void
+     */
     public function testPreservesLastEventLogForMultipleContactsWithMultipleEvents(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -595,7 +636,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact2 = $this->fixtureHelper->createContact('multi-contact2@test.com');
         $campaign = $this->fixtureHelper->createCampaign('Multi Contact Campaign');
 
-        // Create realistic campaign structure: condition event followed by action event
         $conditionEvent = $this->fixtureHelper->createCampaignEvent(
             $campaign,
             'Has valid email address',
@@ -612,11 +652,9 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Contact 1: both events triggered
         $this->fixtureHelper->createCampaignLeadEventLog($contact1, $campaign, $conditionEvent, $oldDate);
         $lastLogContact1 = $this->fixtureHelper->createCampaignLeadEventLog($contact1, $campaign, $actionEvent, $oldDate);
 
-        // Contact 2: both events triggered
         $this->fixtureHelper->createCampaignLeadEventLog($contact2, $campaign, $conditionEvent, $oldDate);
         $lastLogContact2 = $this->fixtureHelper->createCampaignLeadEventLog($contact2, $campaign, $actionEvent, $oldDate);
 
@@ -627,7 +665,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Each contact should have only their last log remaining
         $logsContact1 = $this->em->getRepository(CampaignLeadEventLog::class)->findBy(['lead' => $contact1->getId()]);
         $this->assertCount(1, $logsContact1);
         $this->assertEquals($lastLogContact1->getId(), $logsContact1[0]->getId());
@@ -637,8 +674,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertEquals($lastLogContact2->getId(), $logsContact2[0]->getId());
     }
 
-    // ========== Email Stats Rules Tests ==========
-
+    /**
+     * Deletes old email stats of unpublished and expired emails and keeps those of published emails.
+     *
+     * @return void
+     */
     public function testOnlyDeletesEmailStatsForUnpublishedEmails(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -646,15 +686,12 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('email-rules@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create published email stat
         $publishedEmail = $this->fixtureHelper->createEmail('Published Email', true);
         $this->fixtureHelper->createEmailStat($contact, $publishedEmail, $oldDate);
 
-        // Create unpublished email stat
         $unpublishedEmail = $this->fixtureHelper->createEmail('Unpublished Email', false);
         $this->fixtureHelper->createEmailStat($contact, $unpublishedEmail, $oldDate);
 
-        // Create email with publish_down in the past
         $expiredEmail = $this->fixtureHelper->createEmail('Expired Email', true, $this->fixtureHelper->daysAgo(500));
         $this->fixtureHelper->createEmailStat($contact, $expiredEmail, $oldDate);
 
@@ -665,12 +702,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only published email stat should remain
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
-        $this->assertEquals($publishedEmail->getId(), $stats[0]->getEmail()->getId());
+        $this->assertEquals($publishedEmail->getId(), self::emailIdOf($stats[0]));
     }
 
+    /**
+     * Deletes old email stats that belong to no email and keeps those of a published email.
+     *
+     * @return void
+     */
     public function testDeletesEmailStatsWithNullEmailId(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -678,10 +719,8 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact = $this->fixtureHelper->createContact('orphan@test.com');
         $oldDate = $this->fixtureHelper->daysAgo(400);
 
-        // Create email stat with null email (orphaned record)
         $this->fixtureHelper->createEmailStat($contact, null, $oldDate);
 
-        // Create email stat with valid email
         $email = $this->fixtureHelper->createEmail('Valid Email', true);
         $this->fixtureHelper->createEmailStat($contact, $email, $oldDate);
 
@@ -692,14 +731,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Orphaned stat should be deleted, published email stat should remain
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
         $this->assertInstanceOf(\Mautic\EmailBundle\Entity\Email::class, $stats[0]->getEmail());
     }
 
-    // ========== Exclude Emails Tests ==========
-
+    /**
+     * Keeps the email stats of an email given in --exclude-emails and deletes the others.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPreservesSpecificEmailStats(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -721,12 +762,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only the excluded email stat should remain
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
-        $this->assertEquals($excludedEmail->getId(), $stats[0]->getEmail()->getId());
+        $this->assertEquals($excludedEmail->getId(), self::emailIdOf($stats[0]));
     }
 
+    /**
+     * Keeps the stat tokens of an email given in --exclude-emails and sets the others to NULL.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPreservesTokensForSpecificEmails(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -753,15 +798,18 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $statsById = [];
         foreach ($allStats as $stat) {
-            $statsById[$stat->getEmail()->getId()] = $stat;
+            $statsById[self::emailIdOf($stat)] = $stat;
         }
 
-        // Excluded email tokens should remain intact
         $this->assertNotNull($statsById[$excludedEmail->getId()]->getTokens());
-        // Other email tokens should be nullified
         $this->assertNull($statsById[$otherEmail->getId()]->getTokens());
     }
 
+    /**
+     * Keeps the stats and device rows of an email given in --exclude-emails and deletes the others.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPreservesDevicesForSpecificEmails(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -785,20 +833,22 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Excluded email stat (and device) should remain; other should be deleted
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
-        $this->assertEquals($excludedEmail->getId(), $stats[0]->getEmail()->getId());
+        $this->assertEquals($excludedEmail->getId(), self::emailIdOf($stats[0]));
 
-        // Excluded stat device should remain; other stat device should be deleted
         $this->assertCount(1, $this->em->getRepository(StatDevice::class)->findBy(['stat' => $excludedStat->getId()]));
         $this->assertCount(0, $this->em->getRepository(StatDevice::class)->findBy(['stat' => $otherStat->getId()]));
 
-        // The output should mention email_stats_devices were deleted
         $output = $commandTester->getDisplay();
         $this->assertStringContainsString('email_stats_devices', $output);
     }
 
+    /**
+     * Keeps old page hits of an email given in --exclude-emails and recent hits, and deletes the other old hits.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPreservesPageHitsForSpecificEmails(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -830,6 +880,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertContains((int) $recentHit->getId(), $hitIds);
     }
 
+    /**
+     * Keeps the page hits of an email given in --exclude-emails when no table option is given.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPreservesPageHitsInDefaultCleanup(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -853,6 +908,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertEquals($excludedHit->getId(), $hits[0]->getId());
     }
 
+    /**
+     * Counts on a dry run only the page hits outside the emails given in --exclude-emails, and deletes none.
+     *
+     * @return void
+     */
     public function testExcludeEmailsPageHitsDryRunShowsCorrectCounts(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -884,6 +944,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('This is a dry run', $output);
     }
 
+    /**
+     * Keeps the email stats of every email in a comma-separated --exclude-emails list.
+     *
+     * @return void
+     */
     public function testExcludeEmailsAcceptsMultipleIds(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -907,16 +972,20 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // email1 and email2 stats should remain; email3 should be deleted
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(2, $stats);
 
-        $emailIds = array_map(static fn (EmailStat $s): int => $s->getEmail()->getId(), $stats);
+        $emailIds = array_map(static fn (EmailStat $s): ?int => self::emailIdOf($s), $stats);
         $this->assertContains($email1->getId(), $emailIds);
         $this->assertContains($email2->getId(), $emailIds);
         $this->assertNotContains($email3->getId(), $emailIds);
     }
 
+    /**
+     * Still deletes old contact event logs when --exclude-emails is given with --lead.
+     *
+     * @return void
+     */
     public function testExcludeEmailsHasNoEffectOnNonEmailOperations(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -934,10 +1003,14 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // lead_event_log should still be deleted (--exclude-emails does not affect it)
         $this->assertCount(0, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
     }
 
+    /**
+     * Warns and still succeeds when --exclude-emails holds no valid ID.
+     *
+     * @return void
+     */
     public function testExcludeEmailsWithInvalidInputIsIgnored(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -953,6 +1026,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Uses the valid IDs of an --exclude-emails list that also holds text.
+     *
+     * @return void
+     */
     public function testExcludeEmailsExtractsValidIdsFromMixedInput(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -966,7 +1044,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->fixtureHelper->createEmailStat($contact, $validEmail, $oldDate);
         $this->fixtureHelper->createEmailStat($contact, $invalidEmail, $oldDate);
 
-        // Pass mixed valid/invalid IDs — only valid ones should be used
         $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old'       => 30,
             '--email-stats'    => true,
@@ -975,12 +1052,16 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Only the validEmail stat should remain
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(1, $stats);
-        $this->assertEquals($validEmail->getId(), $stats[0]->getEmail()->getId());
+        $this->assertEquals($validEmail->getId(), self::emailIdOf($stats[0]));
     }
 
+    /**
+     * Counts on a dry run only the email stats outside the emails given in --exclude-emails, and deletes none.
+     *
+     * @return void
+     */
     public function testExcludeEmailsDryRunShowsCorrectCounts(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1003,17 +1084,20 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Both stats should remain (dry run)
         $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
         $this->assertCount(2, $stats);
 
-        // Only 1 row would have been deleted (the non-excluded one)
         $output = $commandTester->getDisplay();
         $this->assertStringContainsString('1 email_stats', $output);
         $this->assertStringContainsString('would have been deleted', $output);
         $this->assertStringContainsString('This is a dry run', $output);
     }
 
+    /**
+     * Deletes every old contact event log across several batches and keeps the recent one.
+     *
+     * @return void
+     */
     public function testBatchSizeDeletesEveryMatchingRow(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1043,6 +1127,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Moves past a kept email stat between batches and deletes every other old stat and its device rows.
+     *
+     * @return void
+     */
     public function testBatchSizeMovesPastRowsItKeeps(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1076,6 +1165,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('2 email_stats', $output);
     }
 
+    /**
+     * Sets the tokens of every old email stat to NULL across several batches.
+     *
+     * @return void
+     */
     public function testBatchSizeSetsTokensToNull(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1106,6 +1200,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertStringContainsString('3 email_stats_tokens', $commandTester->getDisplay());
     }
 
+    /**
+     * Keeps the last campaign event log of a contact when cleaning in batches of one.
+     *
+     * @return void
+     */
     public function testBatchSizePreservesLastCampaignEventLog(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1132,6 +1231,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $this->assertEquals($lastLog->getId(), $logs[0]->getId());
     }
 
+    /**
+     * Counts old contact event logs in batches on a dry run without deleting them.
+     *
+     * @return void
+     */
     public function testBatchSizeDoesNotDeleteOnDryRun(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1157,8 +1261,15 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Rejects a --batch-size that is not a positive whole number and deletes nothing.
+     *
      * @dataProvider invalidBatchSizeProvider
+     *
+     * @param string $batchSize the value given to --batch-size
+     *
+     * @return void
      */
+    #[DataProvider('invalidBatchSizeProvider')]
     public function testInvalidBatchSizeStopsWithoutDeleting(string $batchSize): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1180,6 +1291,8 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Returns --batch-size values that are not a positive whole number.
+     *
      * @return iterable<string, array{string}>
      */
     public static function invalidBatchSizeProvider(): iterable
@@ -1190,8 +1303,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         yield 'decimal' => ['1.5'];
     }
 
-    // ========== Edge Case Tests ==========
-
+    /**
+     * Reports 0 deleted contact event logs and keeps a recent one when nothing is old enough.
+     *
+     * @return void
+     */
     public function testNoRecordsToDelete(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -1199,7 +1315,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $contact    = $this->fixtureHelper->createContact('recent@test.com');
         $recentDate = $this->fixtureHelper->daysAgo(10);
 
-        // Create recent records (within threshold)
         $this->fixtureHelper->createLeadEventLog($contact, $recentDate);
 
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -1209,12 +1324,25 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        // Record should still exist
         $this->assertCount(1, $this->em->getRepository(LeadEventLog::class)->findBy(['lead' => $contact->getId()]));
 
-        // Command should complete successfully
         $this->assertSame(0, $commandTester->getStatusCode());
         $output = $commandTester->getDisplay();
         $this->assertStringContainsString('0 lead_event_log', $output);
+    }
+
+    /**
+     * Reads the ID of the email a stat belongs to, which every stat these tests read has.
+     *
+     * @param EmailStat $stat the stat
+     *
+     * @return int|null the email's ID
+     */
+    private static function emailIdOf(EmailStat $stat): ?int
+    {
+        $email = $stat->getEmail();
+        self::assertNotNull($email);
+
+        return $email->getId();
     }
 }
