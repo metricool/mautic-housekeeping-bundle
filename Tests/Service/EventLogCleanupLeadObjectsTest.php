@@ -9,14 +9,25 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Result;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class EventLogCleanupLeadObjectsTest extends TestCase
 {
     /**
+     * Limits the lead_event_log count and delete to the lead objects given.
+     *
      * @dataProvider leadObjectsProvider
+     *
+     * @param bool   $dryRun       true to count only
+     * @param string $sql          the query the run should send
+     * @param string $resultMethod the result method that gives the row count
+     * @param string $message      the message the run returns
+     *
+     * @return void
      */
+    #[DataProvider('leadObjectsProvider')]
     public function testLeadObjectsLimitTheLeadEventLogQuery(bool $dryRun, string $sql, string $resultMethod, string $message): void
     {
         $statement = $this->createMock(Result::class);
@@ -43,6 +54,11 @@ final class EventLogCleanupLeadObjectsTest extends TestCase
         );
     }
 
+    /**
+     * Lists a dry run and a real run with the query and message each one gives.
+     *
+     * @return \Generator<string, array{0: bool, 1: string, 2: string, 3: string}> the cases
+     */
     public static function leadObjectsProvider(): \Generator
     {
         yield 'dry run' => [
@@ -60,6 +76,11 @@ final class EventLogCleanupLeadObjectsTest extends TestCase
         ];
     }
 
+    /**
+     * Leaves the page_hits delete without a lead object filter when lead objects are set.
+     *
+     * @return void
+     */
     public function testLeadObjectsDoNotAffectOtherTables(): void
     {
         $statement = $this->createMock(Result::class);
@@ -81,6 +102,13 @@ final class EventLogCleanupLeadObjectsTest extends TestCase
         $eventLogCleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->createStub(OutputInterface::class));
     }
 
+    /**
+     * Returns the cleanup service on this connection, with the plugin published.
+     *
+     * @param Connection $connection the mocked connection
+     *
+     * @return EventLogCleanup the service
+     */
     private function createEventLogCleanup(Connection $connection): EventLogCleanup
     {
         $config = $this->createMock(Config::class);

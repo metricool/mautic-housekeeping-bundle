@@ -12,6 +12,8 @@ final class HousekeepingIntegrationTest extends TestCase
 {
     /**
      * The integration has the name Mautic stores and the name it shows.
+     *
+     * @return void
      */
     public function testNamesTheIntegration(): void
     {
@@ -23,6 +25,8 @@ final class HousekeepingIntegrationTest extends TestCase
 
     /**
      * The icon path points to a file inside this plugin's folder.
+     *
+     * @return void
      */
     public function testIconIsAFileOfThisPlugin(): void
     {
@@ -35,23 +39,29 @@ final class HousekeepingIntegrationTest extends TestCase
 
     /**
      * Composer installs the plugin into the folder Mautic expects for the bundle class.
+     *
+     * @return void
      */
     public function testComposerInstallsIntoTheBundleFolder(): void
     {
         $composer = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/composer.json'), true, 512, JSON_THROW_ON_ERROR);
 
         $this->assertIsArray($composer);
+        $this->assertIsArray($composer['extra']);
         $this->assertSame('metricool/mautic-housekeeping-bundle', $composer['name']);
         $this->assertSame((new \ReflectionClass(HousekeepingBundle::class))->getShortName(), $composer['extra']['install-directory-name']);
     }
 
     /**
      * Mautic lists the plugin as Mautic Housekeeping.
+     *
+     * @return void
      */
     public function testPluginConfigNamesThePluginMauticHousekeeping(): void
     {
         $config = require dirname(__DIR__, 2).'/Config/config.php';
 
+        $this->assertIsArray($config);
         $this->assertSame('Mautic Housekeeping', $config['name']);
         $this->assertSame('Metricool', $config['author']);
     }

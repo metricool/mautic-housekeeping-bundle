@@ -16,6 +16,11 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Turns the option to empty the tokens on and prepares the fixture helper for each test.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         $this->configParams[EmailStatTokensSubscriber::PARAMETER] = true;
@@ -25,6 +30,11 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
         $this->fixtureHelper = new FixtureHelper($this->em);
     }
 
+    /**
+     * Saves a new email stat without its tokens when the plugin is published.
+     *
+     * @return void
+     */
     public function testNewStatIsSavedWithoutTokens(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -35,7 +45,7 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
         $stat = new Stat();
         $stat->setLead($contact);
         $stat->setEmail($email);
-        $stat->setEmailAddress((string) $contact->getEmail());
+        $stat->setEmailAddress('tokens-new@test.com');
         $stat->setDateSent(new \DateTime());
         $stat->setTrackingHash(bin2hex(random_bytes(16)));
         $stat->setTokens(['{subject}' => 'Hello']);
@@ -49,6 +59,11 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
         $this->assertSame([], $stats[0]->getTokens());
     }
 
+    /**
+     * Empties the tokens of a stored email stat when it is saved again.
+     *
+     * @return void
+     */
     public function testExistingStatLosesItsTokensWhenSavedAgain(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -66,6 +81,11 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
         $this->assertSame([], $stats[0]->getTokens());
     }
 
+    /**
+     * Keeps the tokens of a saved email stat when the plugin is not published.
+     *
+     * @return void
+     */
     public function testTokensAreKeptWhenThePluginIsNotPublished(): void
     {
         $contact = $this->fixtureHelper->createContact('tokens-unpublished@test.com');
@@ -81,6 +101,11 @@ final class EmailStatTokensSubscriberTest extends MauticMysqlTestCase
         $this->assertSame(['{subject}' => 'Hello'], $stats[0]->getTokens());
     }
 
+    /**
+     * Returns the email model from the container.
+     *
+     * @return EmailModel the model that saves email stats
+     */
     private function getEmailModel(): EmailModel
     {
         return static::getContainer()->get('mautic.email.model.email');

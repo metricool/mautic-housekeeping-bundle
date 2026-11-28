@@ -7,6 +7,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\EmailBundle\Entity\Stat as EmailStat;
 use Mautic\PageBundle\Entity\Hit;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 
@@ -16,6 +17,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
 
     private FixtureHelper $fixtureHelper;
 
+    /**
+     * Prepares the fixture helper and starts each test without the archive table for segment links.
+     *
+     * @return void
+     */
     protected function setUp(): void
     {
         parent::setUp();
@@ -24,11 +30,21 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->dropArchiveTable();
     }
 
+    /**
+     * Drops the archive table for segment links after each test.
+     *
+     * @return void
+     */
     protected function beforeTearDown(): void
     {
         $this->dropArchiveTable();
     }
 
+    /**
+     * Keeps the stats of an email that an unpublished segment names in a filter, and deletes the stats of another old email.
+     *
+     * @return void
+     */
     public function testKeepsTheStatsOfAnEmailThatAnUnpublishedSegmentNames(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -61,6 +77,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats of an email that a filter saved in the older format names, with its value outside the properties.
+     *
+     * @return void
+     */
     public function testReadsTheOlderFilterKey(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -91,6 +112,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats of every email that a filter value names with IDs separated by a bar.
+     *
+     * @return void
+     */
     public function testReadsIdsSeparatedByABar(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -117,6 +143,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the page hits of an email named in a filter field the option lists, and deletes those of an email named in another field.
+     *
+     * @return void
+     */
     public function testReadsOnlyTheFieldsItIsGiven(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -146,6 +177,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats of both the emails the run excludes and the emails a segment names, and deletes the rest.
+     *
+     * @return void
+     */
     public function testAddsToTheExcludedEmails(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -175,6 +211,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats and segment links of a named email and of its translation when the run also removes segment links.
+     *
+     * @return void
+     */
     public function testKeepsTheWholeFamilyOfANamedEmailWithUnlinkSegments(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -208,6 +249,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Warns about the segments that filter on email activity without naming an email, and still deletes the old stats.
+     *
+     * @return void
+     */
     public function testWarnsAboutSegmentsThatNameNoEmail(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -237,6 +283,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Keeps the stats of an email named in a filter that a custom operator holds in its properties.
+     *
+     * @return void
+     */
     public function testReadsTheFiltersHeldByACustomOperator(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -267,6 +318,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops with an error and deletes nothing when a segment filter has no field.
+     *
+     * @return void
+     */
     public function testStopsBeforeAnyWriteWhenAFilterHasNoField(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -293,6 +349,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops with an error and deletes nothing when a value in an email filter is not an email ID.
+     *
+     * @return void
+     */
     public function testStopsBeforeAnyWriteWhenAFilterValueIsNotAnEmailId(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -315,6 +376,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops with an error and deletes nothing when a segment filter has a blank field.
+     *
+     * @return void
+     */
     public function testStopsBeforeAnyWriteWhenAFilterFieldIsEmpty(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -337,6 +403,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Stops with an error and deletes nothing when the saved filters of a segment cannot be read.
+     *
+     * @return void
+     */
     public function testStopsBeforeAnyWriteWhenTheFiltersCannotBeRead(): void
     {
         $this->fixtureHelper->enablePlugin();
@@ -361,6 +432,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects the option when the run has no email stats, email stat tokens or page hits cleanup.
+     *
+     * @return void
+     */
     public function testNeedsAnOperationThatTakesExcludedEmails(): void
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -372,6 +448,11 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Rejects a field name with characters other than letters, digits and underscores.
+     *
+     * @return void
+     */
     public function testRejectsAFieldNameWithOtherCharacters(): void
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
@@ -413,14 +494,16 @@ final class ExcludeSegmentEmailsCommandTest extends MauticMysqlTestCase
      */
     private function segmentLinkCount(?int $segmentId): int
     {
-        return (int) $this->em->getConnection()->fetchOne(
+        return DatabaseValue::toInt($this->em->getConnection()->fetchOne(
             'SELECT COUNT(*) FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::EMAIL_LIST_XREF.' WHERE leadlist_id = ?',
             [(int) $segmentId]
-        );
+        ));
     }
 
     /**
      * Drops the archive table for segment links, so each test starts and ends without it.
+     *
+     * @return void
      */
     private function dropArchiveTable(): void
     {

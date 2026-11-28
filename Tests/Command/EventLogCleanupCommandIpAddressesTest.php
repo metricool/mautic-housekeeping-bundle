@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Command;
 
 use MauticPlugin\HousekeepingBundle\Command\EventLogCleanupCommand;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -14,6 +15,8 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
 {
     /**
      * Passes --ip-addresses as its own operation and --ip-slice as N and M.
+     *
+     * @return void
      */
     public function testPassesIpAddressesAndTheSliceToTheCleanup(): void
     {
@@ -38,6 +41,8 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
 
     /**
      * Checks every ID when no slice is given.
+     *
+     * @return void
      */
     public function testChecksEveryIdWithoutASlice(): void
     {
@@ -64,7 +69,10 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
      * @dataProvider invalidSliceProvider
      *
      * @param string $slice the value given to --ip-slice
+     *
+     * @return void
      */
+    #[DataProvider('invalidSliceProvider')]
     public function testRejectsAnIpSliceThatIsNotNOfM(string $slice): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -114,6 +122,8 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
 
     /**
      * Stops without a cleanup when --ip-slice comes without --ip-addresses.
+     *
+     * @return void
      */
     public function testRejectsAnIpSliceWithoutIpAddresses(): void
     {
@@ -138,7 +148,10 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
      * @dataProvider withoutBatchSizeProvider
      *
      * @param array<string, bool> $options the options given with --ip-addresses
+     *
+     * @return void
      */
+    #[DataProvider('withoutBatchSizeProvider')]
     public function testRejectsIpAddressesWithoutABatchSize(array $options): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -166,6 +179,8 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
 
     /**
      * Leaves the ip_addresses cleanup out of the run with no flags.
+     *
+     * @return void
      */
     public function testLeavesIpAddressesOutOfTheDefaultCleanup(): void
     {

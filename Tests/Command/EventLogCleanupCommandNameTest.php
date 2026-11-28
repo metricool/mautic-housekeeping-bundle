@@ -12,6 +12,8 @@ final class EventLogCleanupCommandNameTest extends TestCase
 {
     /**
      * The command answers only to mautic:housekeeping.
+     *
+     * @return void
      */
     public function testNamesTheCommandMauticHousekeeping(): void
     {

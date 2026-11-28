@@ -24,11 +24,21 @@ use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
 
 final class FixtureHelper
 {
+    /**
+     * Keeps the entity manager that saves the fixtures.
+     *
+     * @param EntityManagerInterface $em the entity manager that saves the fixtures
+     */
     public function __construct(
         private EntityManagerInterface $em,
     ) {
     }
 
+    /**
+     * Saves the Housekeeping plugin with a published integration, so the command runs.
+     *
+     * @return void
+     */
     public function enablePlugin(): void
     {
         $plugin = new Plugin();
@@ -44,6 +54,13 @@ final class FixtureHelper
         $this->em->flush();
     }
 
+    /**
+     * Saves a published campaign with this name.
+     *
+     * @param string $name the campaign's name
+     *
+     * @return Campaign the saved campaign
+     */
     public function createCampaign(string $name): Campaign
     {
         $campaign = new Campaign();
@@ -55,6 +72,17 @@ final class FixtureHelper
         return $campaign;
     }
 
+    /**
+     * Saves an event in the campaign, on the yes path of a parent event when one is given.
+     *
+     * @param Campaign   $campaign  the campaign the event belongs to
+     * @param string     $name      the event's name
+     * @param string     $type      the event's type
+     * @param string     $eventType the event's kind, such as action or decision
+     * @param Event|null $parent    the event this one follows, or null for a first event
+     *
+     * @return Event the saved event
+     */
     public function createCampaignEvent(
         Campaign $campaign,
         string $name = 'Test Event',
@@ -78,6 +106,13 @@ final class FixtureHelper
         return $event;
     }
 
+    /**
+     * Saves a contact with this email address.
+     *
+     * @param string $email the contact's email address
+     *
+     * @return Lead the saved contact
+     */
     public function createContact(string $email): Lead
     {
         $contact = new Lead();
@@ -115,6 +150,8 @@ final class FixtureHelper
      *
      * @param Lead     $contact the contact to add
      * @param LeadList $segment the segment to add it to
+     *
+     * @return void
      */
     public function addContactToSegment(Lead $contact, LeadList $segment): void
     {
@@ -130,6 +167,8 @@ final class FixtureHelper
      * Marks a campaign event of a contact as failed.
      *
      * @param CampaignLeadEventLog $log the campaign event that failed
+     *
+     * @return void
      */
     public function createFailedCampaignEvent(CampaignLeadEventLog $log): void
     {
@@ -141,6 +180,17 @@ final class FixtureHelper
         $this->em->flush();
     }
 
+    /**
+     * Saves a campaign event log row for the contact, triggered at the given date.
+     *
+     * @param Lead      $lead          the contact the event ran for
+     * @param Campaign  $campaign      the campaign the event belongs to
+     * @param Event     $event         the event that ran
+     * @param \DateTime $dateTriggered when the event was triggered
+     * @param int       $rotation      the campaign rotation the event ran in
+     *
+     * @return CampaignLeadEventLog the saved log row
+     */
     public function createCampaignLeadEventLog(
         Lead $lead,
         Campaign $campaign,
@@ -160,6 +210,16 @@ final class FixtureHelper
         return $log;
     }
 
+    /**
+     * Saves a contact event log row added at the given date, for this bundle and object.
+     *
+     * @param Lead      $lead      the contact the row belongs to
+     * @param \DateTime $dateAdded when the row was added
+     * @param string    $bundle    the bundle the row is from
+     * @param string    $object    the object the row is about
+     *
+     * @return LeadEventLog the saved log row
+     */
     public function createLeadEventLog(Lead $lead, \DateTime $dateAdded, string $bundle = 'campaign', string $object = 'action'): LeadEventLog
     {
         $eventLog = new LeadEventLog();
@@ -175,6 +235,15 @@ final class FixtureHelper
         return $eventLog;
     }
 
+    /**
+     * Saves a template email, with an unpublish date when one is given.
+     *
+     * @param string         $name        the email's name and subject
+     * @param bool           $isPublished whether the email is published
+     * @param \DateTime|null $publishDown when the email stops being published, or null for never
+     *
+     * @return Email the saved email
+     */
     public function createEmail(string $name, bool $isPublished = true, ?\DateTime $publishDown = null): Email
     {
         $email = new Email();
@@ -250,7 +319,14 @@ final class FixtureHelper
     }
 
     /**
+     * Saves a stat for an email sent to the contact at the given date, with its tokens when given.
+     *
+     * @param Lead                      $lead     the contact the email was sent to
+     * @param Email|null                $email    the email that was sent, or null for none
+     * @param \DateTime                 $dateSent when the email was sent
      * @param array<string, mixed>|null $tokens
+     *
+     * @return EmailStat the saved stat
      */
     public function createEmailStat(
         Lead $lead,
@@ -263,7 +339,13 @@ final class FixtureHelper
         if (null !== $email) {
             $stat->setEmail($email);
         }
-        $stat->setEmailAddress($lead->getEmail());
+        $address = $lead->getEmail();
+
+        if (null !== $address && !is_string($address)) {
+            throw new \UnexpectedValueException('The contact of a test stat has an email that is not text.');
+        }
+
+        $stat->setEmailAddress($address);
         $stat->setDateSent($dateSent);
         $stat->setTrackingHash(bin2hex(random_bytes(16)));
         if (null !== $tokens) {
@@ -275,6 +357,14 @@ final class FixtureHelper
         return $stat;
     }
 
+    /**
+     * Saves a device open for the stat at the given date, with a new IP address.
+     *
+     * @param EmailStat $stat       the stat the open belongs to
+     * @param \DateTime $dateOpened when the email was opened
+     *
+     * @return StatDevice the saved device row
+     */
     public function createEmailStatDevice(EmailStat $stat, \DateTime $dateOpened): StatDevice
     {
         $ipAddress = $this->createIpAddress();
@@ -289,6 +379,15 @@ final class FixtureHelper
         return $statDevice;
     }
 
+    /**
+     * Creates a page hit for the contact at the given date, with a new IP address.
+     *
+     * @param Lead       $lead    the contact that visited the page
+     * @param \DateTime  $dateHit when the page was hit
+     * @param Email|null $email   the email the visit came from, or null for none
+     *
+     * @return Hit the saved hit
+     */
     public function createPageHit(Lead $lead, \DateTime $dateHit, ?Email $email = null): Hit
     {
         $ipAddress = $this->createIpAddress();
@@ -309,11 +408,25 @@ final class FixtureHelper
         return $hit;
     }
 
+    /**
+     * Returns the date and time this many days before now.
+     *
+     * @param int $days how many days back
+     *
+     * @return \DateTime the date that many days ago
+     */
     public function daysAgo(int $days): \DateTime
     {
         return (new \DateTime())->modify("-{$days} days");
     }
 
+    /**
+     * Saves an IP address row holding this address.
+     *
+     * @param string $ip the address to save
+     *
+     * @return IpAddress the saved address
+     */
     public function createIpAddress(string $ip = '127.0.0.1'): IpAddress
     {
         $ipAddress = new IpAddress($ip);
@@ -328,6 +441,8 @@ final class FixtureHelper
      *
      * @param Lead      $contact the contact that used the address
      * @param IpAddress $ip      the address to link
+     *
+     * @return void
      */
     public function addIpAddressToContact(Lead $contact, IpAddress $ip): void
     {
@@ -341,6 +456,8 @@ final class FixtureHelper
      *
      * @param int    $id the ID the new row gets
      * @param string $ip the address the new row holds
+     *
+     * @return void
      */
     public function createIpAddressWithId(int $id, string $ip = '192.0.2.1'): void
     {

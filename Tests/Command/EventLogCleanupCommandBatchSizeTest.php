@@ -6,12 +6,18 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Command;
 
 use MauticPlugin\HousekeepingBundle\Command\EventLogCleanupCommand;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 
 final class EventLogCleanupCommandBatchSizeTest extends TestCase
 {
+    /**
+     * Passes the batch size given on the command line to the cleanup.
+     *
+     * @return void
+     */
     public function testPassesTheBatchSizeToTheCleanup(): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -31,6 +37,11 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Passes no batch size to the cleanup when none is given on the command line.
+     *
+     * @return void
+     */
     public function testLeavesTheBatchSizeOffWhenNotGiven(): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -48,6 +59,11 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
         $this->assertSame(0, $commandTester->getStatusCode());
     }
 
+    /**
+     * Passes the row limit and the archive option given on the command line to the cleanup.
+     *
+     * @return void
+     */
     public function testPassesTheRowLimitAndTheArchiveToTheCleanup(): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -69,10 +85,16 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
     }
 
     /**
+     * Rejects an option that needs a batch size when none is given, and runs no cleanup.
+     *
      * @dataProvider needsBatchSizeProvider
      *
      * @param array<string, string|bool> $options
+     * @param string                     $error   the error the command prints
+     *
+     * @return void
      */
+    #[DataProvider('needsBatchSizeProvider')]
     public function testRejectsAnOptionThatNeedsABatchSizeWithoutOne(array $options, string $error): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -86,6 +108,11 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Gives each option that needs a batch size, with the error the command prints without one.
+     *
+     * @return \Generator<string, array{array<string, string|bool>, string}>
+     */
     public static function needsBatchSizeProvider(): \Generator
     {
         yield 'row limit' => [['--max-rows' => '20000'], '--max-rows needs --batch-size.'];
@@ -94,8 +121,15 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
     }
 
     /**
+     * Rejects a row limit that is not a whole number above zero, and runs no cleanup.
+     *
      * @dataProvider invalidRowLimitProvider
+     *
+     * @param string $maxRows the row limit given on the command line
+     *
+     * @return void
      */
+    #[DataProvider('invalidRowLimitProvider')]
     public function testRejectsARowLimitThatIsNotAWholeNumberAboveZero(string $maxRows): void
     {
         $eventLogCleanup = $this->createMock(EventLogCleanup::class);
@@ -113,6 +147,11 @@ final class EventLogCleanupCommandBatchSizeTest extends TestCase
         $this->assertSame(1, $commandTester->getStatusCode());
     }
 
+    /**
+     * Gives row limits that are not whole numbers above zero.
+     *
+     * @return \Generator<string, array{string}>
+     */
     public static function invalidRowLimitProvider(): \Generator
     {
         yield 'zero' => ['0'];

@@ -15,6 +15,12 @@ class EmailStatTokensSubscriber implements EventSubscriberInterface
 
     private ?bool $isEnabled = null;
 
+    /**
+     * Sets up the subscriber on Mautic's settings and the plugin's settings.
+     *
+     * @param CoreParametersHelper $coreParametersHelper reads the setting that skips the tokens
+     * @param Config               $config               tells whether the plugin is published
+     */
     public function __construct(
         private readonly CoreParametersHelper $coreParametersHelper,
         private readonly Config $config,
@@ -22,7 +28,10 @@ class EmailStatTokensSubscriber implements EventSubscriberInterface
     }
 
     /**
+     * Listens to the save of email stats.
      * Uses the event name instead of EmailEvents::ON_EMAIL_STAT_PRE_SAVE, which does not exist on Mautic 5.0.
+     *
+     * @return array<string, string> the event and the method that handles it
      */
     public static function getSubscribedEvents(): array
     {
@@ -31,6 +40,10 @@ class EmailStatTokensSubscriber implements EventSubscriberInterface
 
     /**
      * Empties the tokens of every stat about to be saved, so they never reach email_stats.tokens.
+     *
+     * @param EmailStatEvent $event the stats about to be saved
+     *
+     * @return void
      */
     public function onEmailStatPreSave(EmailStatEvent $event): void
     {
@@ -44,7 +57,9 @@ class EmailStatTokensSubscriber implements EventSubscriberInterface
     }
 
     /**
-     * Worked out once per process, because this runs for every saved stat.
+     * Tells whether the tokens are skipped. The setting and the plugin's state are read once per process, because this runs for every saved stat.
+     *
+     * @return bool true when the setting is on and the plugin is published
      */
     private function isEnabled(): bool
     {
