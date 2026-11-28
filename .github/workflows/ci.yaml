@@ -19,6 +19,8 @@ env:
   DB_USER: root
   DB_PASSWD: ''
   DB_NAME: mautictest
+  PHPCS_VERSION: 4.0.4
+  PHPCS_SHA256: 4b010cd21d8bc8a17e2504792e3c77ef8259126f24caf7eafe7eddef1fa871e9
 
 jobs:
   latest:
@@ -148,6 +150,12 @@ jobs:
 
       - name: Code style (PHP-CS-Fixer)
         run: php bin/php-cs-fixer fix --config "${PLUGIN_DIR}/.php-cs-fixer.php" --dry-run --diff
+
+      - name: Cyclomatic complexity (PHP_CodeSniffer)
+        run: |
+          curl -fsSL -o "${RUNNER_TEMP}/phpcs.phar" "https://github.com/PHPCSStandards/PHP_CodeSniffer/releases/download/${PHPCS_VERSION}/phpcs.phar"
+          echo "${PHPCS_SHA256}  ${RUNNER_TEMP}/phpcs.phar" | sha256sum --check --strict
+          cd "${PLUGIN_DIR}" && php "${RUNNER_TEMP}/phpcs.phar" --standard=phpcs.xml.dist
 
       - name: PHPStan
         env:
