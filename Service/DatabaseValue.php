@@ -82,7 +82,7 @@ final class DatabaseValue
      *
      * @param list<mixed> $values the values the database returned
      *
-     * @return list<int> the numbers, in the same order
+     * @return ($values is non-empty-list ? non-empty-list<int> : list<int>) the numbers, in the same order
      */
     public static function toIntList(array $values): array
     {

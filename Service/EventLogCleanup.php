@@ -11,6 +11,16 @@ use MauticPlugin\HousekeepingBundle\Integration\Config;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
+/**
+ * Deletes old rows from Mautic's largest tables, in batches when asked, and keeps a copy of them on request.
+ *
+ * @phpstan-type ArchiveChild array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}
+ * @phpstan-type ArchivePlan array{copy: string, children: list<ArchiveChild>}
+ * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null}
+ * @phpstan-type AddressUsers array{keys: list<string>, columns: list<string>, users: list<string>}
+ * @phpstan-type IpStatements array{table: string, lock: string, check: string, copy: string|null, delete: string}
+ * @phpstan-type IpScan array{select: string, count: string, batchSize: int, statements: IpStatements, found: AddressUsers}
+ */
 class EventLogCleanup
 {
     private const PREFIX = '%PREFIX%';
@@ -54,6 +64,16 @@ class EventLogCleanup
      * The segment filter operator that holds a list of filters in its properties.
      */
     private const SEGMENT_CUSTOM_OPERATOR = 'custom_operator';
+
+    /**
+     * The condition that keeps the rows of the excluded emails, for each operation that can name an email, in the order they are added.
+     */
+    private const EXCLUDE_EMAIL_CONDITIONS = [
+        self::EMAIL_STATS         => ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)',
+        self::EMAIL_STATS_TOKENS  => ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)',
+        self::EMAIL_STATS_DEVICES => ' AND '.self::PREFIX.'email_stats_devices.stat_id NOT IN (SELECT id FROM '.self::PREFIX.'email_stats WHERE email_id IN (:excludeEmailIds))',
+        self::PAGE_HITS           => ' AND ('.self::PREFIX.'page_hits.email_id IS NULL OR '.self::PREFIX.'page_hits.email_id NOT IN (:excludeEmailIds))',
+    ];
 
     public const IP_ADDRESSES          = 'ip_addresses';
     public const IP_KEEP_NEWEST        = 1000000;
@@ -226,6 +246,14 @@ class EventLogCleanup
      */
     private readonly array $defaultTypes;
 
+    /**
+     * Sets up the cleanup on this database connection, and keeps the default conditions every run starts from.
+     *
+     * @param Connection      $connection the database connection
+     * @param string|null     $dbPrefix   the table prefix, or null for none
+     * @param Config          $config     tells whether the plugin is published
+     * @param LoggerInterface $logger     logs the failed optimizations and the retried ip_addresses batches
+     */
     public function __construct(private readonly Connection $connection, ?string $dbPrefix, private readonly Config $config, private readonly LoggerInterface $logger)
     {
         $this->dbPrefix       = $dbPrefix ?? '';
@@ -237,7 +265,9 @@ class EventLogCleanup
     /**
      * Limits the lead_event_log cleanup to these values of its object column.
      *
-     * @param list<string> $leadObjects
+     * @param list<string> $leadObjects the objects to clean
+     *
+     * @return void
      */
     public function setLeadObjects(array $leadObjects): void
     {
@@ -249,6 +279,8 @@ class EventLogCleanup
      *
      * @param int $slice  the slice to check, from 1 to $slices
      * @param int $slices how many slices share the ID blocks, at least 1
+     *
+     * @return void
      */
     public function setIpSlice(int $slice, int $slices): void
     {
@@ -265,6 +297,8 @@ class EventLogCleanup
      * and keep the stats of a closed email while one of its variants or translations is still open or excluded.
      *
      * @param bool $unlinkSegments true to remove the segments in the same transaction as the stats
+     *
+     * @return void
      */
     public function setUnlinkSegments(bool $unlinkSegments): void
     {
@@ -288,36 +322,16 @@ class EventLogCleanup
         $rows     = $this->connection->executeQuery('SELECT id, filters FROM '.$this->dbPrefix.'lead_lists ORDER BY id', [], [])->fetchAllAssociative();
 
         foreach ($rows as $row) {
-            $segmentId = (int) $row['id'];
+            $segmentId = DatabaseValue::toInt($row['id']);
 
             foreach ($this->flatFilters($segmentId, $this->filtersOf($segmentId, $row['filters'])) as $filter) {
-                $field = $filter['field'];
-
-                if (!in_array($field, $fields, true)) {
-                    if (in_array($field, self::SEGMENT_EMAIL_ACTIVITY_FIELDS, true)) {
-                        $segments[$segmentId] = true;
-                    }
-
-                    continue;
-                }
-
-                if (in_array($filter['operator'] ?? null, self::SEGMENT_VALUELESS_OPERATORS, true)) {
-                    $segments[$segmentId] = true;
-
-                    continue;
-                }
-
-                $ids = $this->emailIdsOf($filter);
-
-                if (null === $ids) {
-                    throw new \UnexpectedValueException('Segment '.$segmentId.' has a value in its '.$field.' filter that is not an email ID.');
-                }
+                $ids = $this->segmentEmailIdsOf($segmentId, $filter, $fields);
 
                 if ([] === $ids) {
                     $segments[$segmentId] = true;
                 }
 
-                foreach ($ids as $id) {
+                foreach ($ids ?? [] as $id) {
                     $emails[$id] = true;
                 }
             }
@@ -327,6 +341,37 @@ class EventLogCleanup
         sort($emails);
 
         return ['emails' => $emails, 'segments' => array_keys($segments)];
+    }
+
+    /**
+     * Reads what one filter of a segment says about emails.
+     * A filter on email activity that names no email, or one of these fields with the empty or not empty operator, names no email ID that can keep the segment.
+     *
+     * @param int          $segmentId the segment the filter belongs to
+     * @param array<mixed> $filter    the filter, with a string field name
+     * @param list<string> $fields    the filter fields whose values are email IDs
+     *
+     * @return list<int>|null the email IDs the filter names, an empty list when no email ID can keep the segment, null when the filter has nothing to do with emails
+     */
+    private function segmentEmailIdsOf(int $segmentId, array $filter, array $fields): ?array
+    {
+        $field = $filter['field'];
+
+        if (!in_array($field, $fields, true)) {
+            return in_array($field, self::SEGMENT_EMAIL_ACTIVITY_FIELDS, true) ? [] : null;
+        }
+
+        if (in_array($filter['operator'] ?? null, self::SEGMENT_VALUELESS_OPERATORS, true)) {
+            return [];
+        }
+
+        $ids = $this->emailIdsOf($filter);
+
+        if (null === $ids) {
+            throw new \UnexpectedValueException('Segment '.$segmentId.' has a value in its '.$field.' filter that is not an email ID.');
+        }
+
+        return $ids;
     }
 
     /**
@@ -371,11 +416,49 @@ class EventLogCleanup
             throw new \InvalidArgumentException('The ip_addresses cleanup needs a batch size.');
         }
 
+        $operations     = $this->addRunConditions($operations, $campaignId, $daysOld, $excludeEmailIds);
+        $unlinkSegments = $this->prepareSegmentRun($operations, $dryRun, $batchSize, $excludeEmailIds);
+        $this->prepareContactRun($operations, $dryRun, $batchSize);
+        $result = $this->runOperations($operations, $dryRun, $batchSize, $unlinkSegments, $output);
+
+        if ($ipAddresses) {
+            $operations[self::IP_ADDRESSES] = true;
+            $result[self::IP_ADDRESSES]     = 0 === $this->rowsLeft ? 0 : $this->cleanIpAddresses($dryRun, $batchSize ?? 0, $output);
+        }
+
+        return $this->runMessage($operations, $result, $dryRun, $unlinkSegments, $maxRows).$this->ipMessage;
+    }
+
+    /**
+     * Sets the age every operation's rows must reach, unless it is the default.
+     *
+     * @param int $daysOld how old a row must be, in days
+     *
+     * @return void
+     */
+    private function setDaysOld(int $daysOld): void
+    {
         if (self::DEFAULT_DAYS !== $daysOld) {
             foreach ($this->params as $index => $item) {
                 $this->params[$index]['daysOld'] = $daysOld;
             }
         }
+    }
+
+    /**
+     * Adds the run's own conditions to the operations' queries: the age, the campaign, the lead_event_log objects and the excluded emails.
+     * The email_stats cleanup runs after its devices cleanup, so a device row never points at a deleted stat.
+     *
+     * @param array<string, bool> $operations      each operation, with true when it runs
+     * @param int|null            $campaignId      the campaign whose event log rows to clean, or null for every campaign
+     * @param int                 $daysOld         how old a row must be, in days
+     * @param list<int>|null      $excludeEmailIds the emails whose rows the run keeps
+     *
+     * @return array<string, bool> the operations in the order they run
+     */
+    private function addRunConditions(array $operations, ?int $campaignId, int $daysOld, ?array $excludeEmailIds): array
+    {
+        $this->setDaysOld($daysOld);
 
         if (null !== $campaignId && $operations[self::CAMPAIGN_LEAD_EVENTS]) {
             $this->params[self::CAMPAIGN_LEAD_EVENTS]['cmpId'] = $campaignId;
@@ -396,31 +479,43 @@ class EventLogCleanup
         }
 
         if (null !== $excludeEmailIds && [] !== $excludeEmailIds) {
-            if ($operations[self::EMAIL_STATS] ?? false) {
-                $this->queriesTemplate[self::EMAIL_STATS] .= ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)';
-                $this->params[self::EMAIL_STATS]['excludeEmailIds'] = $excludeEmailIds;
-                $this->types[self::EMAIL_STATS]['excludeEmailIds']  = ArrayParameterType::INTEGER;
-            }
-
-            if ($operations[self::EMAIL_STATS_TOKENS] ?? false) {
-                $this->queriesTemplate[self::EMAIL_STATS_TOKENS] .= ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)';
-                $this->params[self::EMAIL_STATS_TOKENS]['excludeEmailIds'] = $excludeEmailIds;
-                $this->types[self::EMAIL_STATS_TOKENS]['excludeEmailIds']  = ArrayParameterType::INTEGER;
-            }
-
-            if ($operations[self::EMAIL_STATS_DEVICES] ?? false) {
-                $this->queriesTemplate[self::EMAIL_STATS_DEVICES] .= ' AND '.self::PREFIX.'email_stats_devices.stat_id NOT IN (SELECT id FROM '.self::PREFIX.'email_stats WHERE email_id IN (:excludeEmailIds))';
-                $this->params[self::EMAIL_STATS_DEVICES]['excludeEmailIds'] = $excludeEmailIds;
-                $this->types[self::EMAIL_STATS_DEVICES]['excludeEmailIds']  = ArrayParameterType::INTEGER;
-            }
-
-            if ($operations[self::PAGE_HITS] ?? false) {
-                $this->queriesTemplate[self::PAGE_HITS] .= ' AND ('.self::PREFIX.'page_hits.email_id IS NULL OR '.self::PREFIX.'page_hits.email_id NOT IN (:excludeEmailIds))';
-                $this->params[self::PAGE_HITS]['excludeEmailIds'] = $excludeEmailIds;
-                $this->types[self::PAGE_HITS]['excludeEmailIds']  = ArrayParameterType::INTEGER;
-            }
+            $this->addExcludedEmails($operations, $excludeEmailIds);
         }
 
+        return $operations;
+    }
+
+    /**
+     * Keeps the rows of the excluded emails in each operation that runs and can name an email.
+     *
+     * @param array<string, bool> $operations      each operation, with true when it runs
+     * @param non-empty-list<int> $excludeEmailIds the emails whose rows the run keeps
+     *
+     * @return void
+     */
+    private function addExcludedEmails(array $operations, array $excludeEmailIds): void
+    {
+        foreach (self::EXCLUDE_EMAIL_CONDITIONS as $operation => $condition) {
+            if ($operations[$operation] ?? false) {
+                $this->queriesTemplate[$operation] .= $condition;
+                $this->params[$operation]['excludeEmailIds'] = $excludeEmailIds;
+                $this->types[$operation]['excludeEmailIds']  = ArrayParameterType::INTEGER;
+            }
+        }
+    }
+
+    /**
+     * Starts the run's segment unlink counts afresh, and gets the unlink ready when the email_stats cleanup runs with it.
+     *
+     * @param array<string, bool> $operations      each operation, with true when it runs
+     * @param bool                $dryRun          true to only count
+     * @param int|null            $batchSize       the most rows one batch writes, or null to write each operation at once
+     * @param list<int>|null      $excludeEmailIds the emails whose rows the run keeps
+     *
+     * @return bool true when the run removes segments
+     */
+    private function prepareSegmentRun(array $operations, bool $dryRun, ?int $batchSize, ?array $excludeEmailIds): bool
+    {
         $unlinkSegments       = $this->unlinkSegments && ($operations[self::EMAIL_STATS] ?? false);
         $this->unlinkedLinks  = 0;
         $this->unlinkedEmails = [];
@@ -434,6 +529,20 @@ class EventLogCleanup
             $this->prepareSegmentUnlink($dryRun, $excludeEmailIds);
         }
 
+        return $unlinkSegments;
+    }
+
+    /**
+     * Starts the run's contact guards and cascade counts afresh, and gets the anonymous contacts cleanup ready when it runs.
+     *
+     * @param array<string, bool> $operations each operation, with true when it runs
+     * @param bool                $dryRun     true to only count
+     * @param int|null            $batchSize  the most rows one batch writes, or null to write each operation at once
+     *
+     * @return void
+     */
+    private function prepareContactRun(array $operations, bool $dryRun, ?int $batchSize): void
+    {
         $anonymousContacts   = (bool) ($operations[self::ANONYMOUS_CONTACTS] ?? false);
         $this->contactGuards = [];
         $this->cascadeRows   = [];
@@ -446,7 +555,22 @@ class EventLogCleanup
 
             $this->prepareAnonymousContacts();
         }
+    }
 
+    /**
+     * Runs the operations: counts them on a dry run, writes them in batches with a batch size, or writes each at once without one.
+     * A dry run and a run without a batch size run in one transaction, which is rolled back only when its commit fails.
+     *
+     * @param array<string, bool> $operations     each operation, with true when it runs
+     * @param bool                $dryRun         true to only count
+     * @param int|null            $batchSize      the most rows one batch writes, or null to write each operation at once
+     * @param bool                $unlinkSegments true when the run removes segments
+     * @param OutputInterface     $output         prints the statements when verbose
+     *
+     * @return array<string, int> the rows each operation deleted, changed or counted
+     */
+    private function runOperations(array $operations, bool $dryRun, ?int $batchSize, bool $unlinkSegments, OutputInterface $output): array
+    {
         $result = [
             self::CAMPAIGN_LEAD_EVENTS => 0,
             self::LEAD_EVENTS          => 0,
@@ -464,59 +588,11 @@ class EventLogCleanup
         }
 
         if ($dryRun) {
-            if ($unlinkSegments) {
-                $this->countSegmentLinks();
-            }
-
-            foreach ($operations as $operation => $enabled) {
-                if (false === $enabled) {
-                    continue;
-                }
-
-                $queryTemplate = $this->queriesTemplate[$operation];
-                $queryTemplate = str_replace(self::SET, '', $queryTemplate);
-
-                $sql                = 'SELECT COUNT(1) as cnt FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
-                $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
-                $result[$operation] = DatabaseValue::toInt($statement->fetchOne());
-
-                if ($output->isVerbose()) {
-                    $output->writeln($sql);
-                }
-
-                if (self::ANONYMOUS_CONTACTS === $operation) {
-                    $this->countContactCascades();
-                }
-            }
+            $result = $this->countOperations($operations, $unlinkSegments, $result, $output);
         } elseif (null !== $batchSize) {
-            foreach ($operations as $operation => $enabled) {
-                if (false === $enabled || 0 === $this->rowsLeft) {
-                    continue;
-                }
-
-                $result[$operation] = $this->runOperationInBatches($operation, $batchSize, $output);
-            }
+            $result = $this->writeOperationsInBatches($operations, $batchSize, $result, $output);
         } else {
-            foreach ($operations as $operation => $enabled) {
-                if (false === $enabled) {
-                    continue;
-                }
-
-                $queryTemplate = $this->queriesTemplate[$operation];
-                if (array_key_exists($operation, $this->update)) {
-                    $queryTemplate = str_replace(self::SET, $this->update[$operation], $queryTemplate);
-                    $sql           = 'UPDATE LOW_PRIORITY '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
-                } else {
-                    $sql = 'DELETE LOW_PRIORITY '.$this->dbPrefix.$operation.' FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
-                }
-
-                $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
-                $result[$operation] = $statement->rowCount();
-
-                if ($output->isVerbose()) {
-                    $output->writeln($sql);
-                }
-            }
+            $result = $this->writeOperationsAtOnce($operations, $result, $output);
         }
 
         if ($useSingleTransaction) {
@@ -528,11 +604,117 @@ class EventLogCleanup
             }
         }
 
-        if ($ipAddresses) {
-            $operations[self::IP_ADDRESSES] = true;
-            $result[self::IP_ADDRESSES]     = 0 === $this->rowsLeft ? 0 : $this->cleanIpAddresses($dryRun, $batchSize ?? 0, $output);
+        return $result;
+    }
+
+    /**
+     * Counts the rows each operation would delete or change, after the segment links the run would remove.
+     *
+     * @param array<string, bool> $operations     each operation, with true when it runs
+     * @param bool                $unlinkSegments true when the run removes segments
+     * @param array<string, int>  $result         the rows of each operation so far
+     * @param OutputInterface     $output         prints each count's SQL when verbose
+     *
+     * @return array<string, int> the rows of each operation
+     */
+    private function countOperations(array $operations, bool $unlinkSegments, array $result, OutputInterface $output): array
+    {
+        if ($unlinkSegments) {
+            $this->countSegmentLinks();
         }
 
+        foreach ($operations as $operation => $enabled) {
+            if (false === $enabled) {
+                continue;
+            }
+
+            $queryTemplate = $this->queriesTemplate[$operation];
+            $queryTemplate = str_replace(self::SET, '', $queryTemplate);
+
+            $sql                = 'SELECT COUNT(1) as cnt FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+            $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
+            $result[$operation] = DatabaseValue::toInt($statement->fetchOne());
+
+            if ($output->isVerbose()) {
+                $output->writeln($sql);
+            }
+
+            if (self::ANONYMOUS_CONTACTS === $operation) {
+                $this->countContactCascades();
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Writes each operation in batches, and starts none once the row limit is reached.
+     *
+     * @param array<string, bool> $operations each operation, with true when it runs
+     * @param int                 $batchSize  the most rows one batch writes
+     * @param array<string, int>  $result     the rows of each operation so far
+     * @param OutputInterface     $output     prints the statements when verbose
+     *
+     * @return array<string, int> the rows of each operation
+     */
+    private function writeOperationsInBatches(array $operations, int $batchSize, array $result, OutputInterface $output): array
+    {
+        foreach ($operations as $operation => $enabled) {
+            if (false === $enabled || 0 === $this->rowsLeft) {
+                continue;
+            }
+
+            $result[$operation] = $this->runOperationInBatches($operation, $batchSize, $output);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Deletes or changes the rows of each operation in one statement.
+     *
+     * @param array<string, bool> $operations each operation, with true when it runs
+     * @param array<string, int>  $result     the rows of each operation so far
+     * @param OutputInterface     $output     prints each statement when verbose
+     *
+     * @return array<string, int> the rows of each operation
+     */
+    private function writeOperationsAtOnce(array $operations, array $result, OutputInterface $output): array
+    {
+        foreach ($operations as $operation => $enabled) {
+            if (false === $enabled) {
+                continue;
+            }
+
+            $queryTemplate = $this->queriesTemplate[$operation];
+            if (array_key_exists($operation, $this->update)) {
+                $queryTemplate = str_replace(self::SET, $this->update[$operation], $queryTemplate);
+                $sql           = 'UPDATE LOW_PRIORITY '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+            } else {
+                $sql = 'DELETE LOW_PRIORITY '.$this->dbPrefix.$operation.' FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+            }
+
+            $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
+            $result[$operation] = $statement->rowCount();
+
+            if ($output->isVerbose()) {
+                $output->writeln($sql);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Sorts the rows of the operations that ran into the deletes and the changes.
+     *
+     * @param array<string, bool> $operations each operation, with true when it ran
+     * @param array<string, int>  $result     the rows of each operation
+     *
+     * @return array{delete: array<string, int>, update: array<string, int>} the rows of the deletes and of the changes, in the order the operations ran
+     */
+    private function splitResults(array $operations, array $result): array
+    {
         $operationsResult = [
             'delete' => [],
             'update' => [],
@@ -549,6 +731,24 @@ class EventLogCleanup
             }
         }
 
+        return $operationsResult;
+    }
+
+    /**
+     * Describes the rows the run deleted and changed, or would on a dry run, then the segment links, then the run's notes.
+     *
+     * @param array<string, bool> $operations     each operation, with true when it ran
+     * @param array<string, int>  $result         the rows of each operation
+     * @param bool                $dryRun         true when the run only counted
+     * @param bool                $unlinkSegments true when the run removed segments
+     * @param int|null            $maxRows        the run's row limit, or null for none
+     *
+     * @return string the run's message, without the ip_addresses sentences
+     */
+    private function runMessage(array $operations, array $result, bool $dryRun, bool $unlinkSegments, ?int $maxRows): string
+    {
+        $operationsResult = $this->splitResults($operations, $result);
+
         $message = $this->generateMessage($operationsResult['delete'], $dryRun ? $this->dryRunDeleteMessage : $this->runDeleteMessage);
         if ('' !== $updateMessage = $this->generateMessage($operationsResult['update'], $dryRun ? $this->dryRunUpdateMessage : $this->runUpdateMessage)) {
             $message .= ' '.$updateMessage;
@@ -557,6 +757,21 @@ class EventLogCleanup
         if ($unlinkSegments) {
             $message .= $this->segmentMessage($dryRun);
         }
+
+        return $message.$this->runNotes($dryRun, $maxRows);
+    }
+
+    /**
+     * Describes what the contact cascade removed and what points at it, then whether the run was a dry run, archived its rows, or stopped at its limit.
+     *
+     * @param bool     $dryRun  true when the run only counted
+     * @param int|null $maxRows the run's row limit, or null for none
+     *
+     * @return string the sentences, each starting with a space
+     */
+    private function runNotes(bool $dryRun, ?int $maxRows): string
+    {
+        $message = '';
 
         if ([] !== $this->cascadeRows) {
             $message .= ' With the contacts, the cascade '.($dryRun ? 'would remove ' : 'removed ').$this->generateMessage($this->cascadeRows, ' rows.');
@@ -578,11 +793,18 @@ class EventLogCleanup
             $message .= ' Stopped at the limit of '.$maxRows.' rows for this run. Any rows left wait for the next run.';
         }
 
-        return $message.$this->ipMessage;
+        return $message;
     }
 
     /**
      * Checks the row limit and the archive against the batch size, and keeps them for the batches. A dry run uses neither.
+     *
+     * @param bool     $dryRun    true to only count
+     * @param int|null $batchSize the most rows one batch writes, or null to write each operation at once
+     * @param int|null $maxRows   the most rows the run deletes or changes in all, or null for no limit
+     * @param bool     $archive   true to copy every row to a housekeeping_archive_ table before it is written
+     *
+     * @return void
      */
     private function setUpBatchGuards(bool $dryRun, ?int $batchSize, ?int $maxRows, bool $archive): void
     {
@@ -599,7 +821,12 @@ class EventLogCleanup
     }
 
     /**
-     * @param array<string, int> $result
+     * Lists the rows of each table as "N table", joined by commas and a final "and", followed by the postfix.
+     *
+     * @param array<string, int> $result  the rows of each table, in the order to list them
+     * @param string             $postfix the end of the sentence
+     *
+     * @return string the sentence, or nothing when there is no table
      */
     private function generateMessage(array $result, string $postfix): string
     {
@@ -644,25 +871,10 @@ class EventLogCleanup
      */
     private function runOperationInBatches(string $operation, int $batchSize, OutputInterface $output): int
     {
-        $table        = $this->dbPrefix.(self::EMAIL_STATS_TOKENS === $operation ? self::EMAIL_STATS : $operation);
-        $idColumn     = $table.'.id';
-        $template     = str_replace(self::PREFIX, $this->dbPrefix, $this->queriesTemplate[$operation]);
-        $firstNewerId = $this->findFirstNewerId($operation, $table);
-        $idBound      = null === $firstNewerId ? '' : ' AND '.$idColumn.' < '.$firstNewerId;
-        $idRange      = ' AND '.$idColumn.' BETWEEN :fromId AND :toId';
-        $rows         = str_replace(self::SET, '', $template).$idRange;
-        $selectSql    = 'SELECT '.$idColumn.' FROM '.str_replace(self::SET, '', $template).' AND '.$idColumn.' > :lastId'.$idBound.' ORDER BY '.$idColumn.' LIMIT ';
-        $statements   = [
-            'table'   => $table,
-            'match'   => 'SELECT '.$idColumn.' FROM '.$rows.' ORDER BY '.$idColumn.' FOR UPDATE',
-            'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
-            'archive' => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
-            'emails'  => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
-        ];
-
-        if (array_key_exists($operation, $this->update)) {
-            $statements['write'] = 'UPDATE LOW_PRIORITY '.str_replace(self::SET, $this->update[$operation], $template).$idRange;
-        }
+        $table      = $this->dbPrefix.(self::EMAIL_STATS_TOKENS === $operation ? self::EMAIL_STATS : $operation);
+        $template   = str_replace(self::PREFIX, $this->dbPrefix, $this->queriesTemplate[$operation]);
+        $selectSql  = $this->batchSelectSql($operation, $table, $template);
+        $statements = $this->batchStatements($operation, $table, $template);
 
         if ($output->isVerbose()) {
             $output->writeln($selectSql.$batchSize);
@@ -684,25 +896,90 @@ class EventLogCleanup
                 break;
             }
 
-            $ids = DatabaseValue::toIntList($ids);
-
-            foreach ($this->windowsOf($ids) as $window) {
-                $range       = ['fromId' => $window[0], 'toId' => $window[count($window) - 1]];
-                $writtenRows = $this->writeBatch($operation, $statements, $range);
-                $affectedRows += $writtenRows;
-                $lastId = $range['toId'];
-
-                if (null !== $this->rowsLeft) {
-                    $this->rowsLeft = max(0, $this->rowsLeft - $writtenRows);
-                }
-
-                if (0 === $this->rowsLeft) {
-                    break;
-                }
-            }
+            [$writtenRows, $lastId] = $this->writeWindows($operation, $statements, DatabaseValue::toIntList($ids));
+            $affectedRows += $writtenRows;
         } while (count($ids) === $limit && 0 !== $this->rowsLeft);
 
         return $affectedRows;
+    }
+
+    /**
+     * Builds the select of an operation's batches, which stops where the rows newer than the cutoff begin.
+     *
+     * @param string $operation the operation to run
+     * @param string $table     the operation's table, with its prefix
+     * @param string $template  the operation's conditions, with the prefix in place
+     *
+     * @return string the select, up to its LIMIT keyword
+     */
+    private function batchSelectSql(string $operation, string $table, string $template): string
+    {
+        $idColumn     = $table.'.id';
+        $firstNewerId = $this->findFirstNewerId($operation, $table);
+        $idBound      = null === $firstNewerId ? '' : ' AND '.$idColumn.' < '.$firstNewerId;
+
+        return 'SELECT '.$idColumn.' FROM '.str_replace(self::SET, '', $template).' AND '.$idColumn.' > :lastId'.$idBound.' ORDER BY '.$idColumn.' LIMIT ';
+    }
+
+    /**
+     * Builds the statements each batch of an operation runs, and with the archive on creates its archive tables.
+     *
+     * @param string $operation the operation to run
+     * @param string $table     the operation's table, with its prefix
+     * @param string $template  the operation's conditions, with the prefix in place
+     *
+     * @return BatchStatements the statements
+     */
+    private function batchStatements(string $operation, string $table, string $template): array
+    {
+        $idColumn   = $table.'.id';
+        $idRange    = ' AND '.$idColumn.' BETWEEN :fromId AND :toId';
+        $rows       = str_replace(self::SET, '', $template).$idRange;
+        $statements = [
+            'table'   => $table,
+            'match'   => 'SELECT '.$idColumn.' FROM '.$rows.' ORDER BY '.$idColumn.' FOR UPDATE',
+            'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
+            'archive' => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
+            'emails'  => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+        ];
+
+        if (array_key_exists($operation, $this->update)) {
+            $statements['write'] = 'UPDATE LOW_PRIORITY '.str_replace(self::SET, $this->update[$operation], $template).$idRange;
+        }
+
+        return $statements;
+    }
+
+    /**
+     * Writes every window of one select, until the row limit is reached.
+     *
+     * @param string              $operation  the operation to run
+     * @param BatchStatements     $statements the statements of the operation
+     * @param non-empty-list<int> $ids        the IDs the select found, in ascending order
+     *
+     * @return array{0: int, 1: int} how many rows were deleted or changed, and the last ID of the last window written
+     */
+    private function writeWindows(string $operation, array $statements, array $ids): array
+    {
+        $affectedRows = 0;
+        $lastId       = 0;
+
+        foreach ($this->windowsOf($ids) as $window) {
+            $range       = ['fromId' => $window[0], 'toId' => $window[count($window) - 1]];
+            $writtenRows = $this->writeBatch($operation, $statements, $range);
+            $affectedRows += $writtenRows;
+            $lastId = $range['toId'];
+
+            if (null !== $this->rowsLeft) {
+                $this->rowsLeft = max(0, $this->rowsLeft - $writtenRows);
+            }
+
+            if (0 === $this->rowsLeft) {
+                break;
+            }
+        }
+
+        return [$affectedRows, $lastId];
     }
 
     /**
@@ -738,7 +1015,11 @@ class EventLogCleanup
      * Rows are copied by column position, so an archive table whose columns differ from its source in name, order, type, size, nullability,
      * character set or collation is rejected. Without strict SQL mode a narrower column would cut values with only a warning.
      *
-     * @return array{copy: string, children: list<array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}>}
+     * @param string $operation the operation to archive
+     * @param string $table     the operation's table, with its prefix
+     * @param string $rows      the operation's table and conditions that a batch's copy reads
+     *
+     * @return ArchivePlan the copy of the batch's rows, and the child tables to copy with them
      */
     private function prepareArchive(string $operation, string $table, string $rows): array
     {
@@ -827,27 +1108,29 @@ class EventLogCleanup
         )->fetchAllAssociative();
 
         foreach ($keys as $key) {
-            if (1 !== (int) $key['same_schema']) {
-                throw new \RuntimeException('Cannot work on '.$table.', because '.$key['child_table'].' in another database points at it.');
+            if (1 !== DatabaseValue::toInt($key['same_schema'])) {
+                throw new \RuntimeException('Cannot work on '.$table.', because '.DatabaseValue::toText($key['child_table']).' in another database points at it.');
             }
         }
 
         return array_map(static fn (array $key): array => [
-            'child_table'       => (string) $key['child_table'],
-            'child_column'      => (string) $key['child_column'],
-            'referenced_column' => (string) $key['referenced_column'],
-            'delete_rule'       => (string) $key['delete_rule'],
+            'child_table'       => DatabaseValue::toText($key['child_table']),
+            'child_column'      => DatabaseValue::toText($key['child_column']),
+            'referenced_column' => DatabaseValue::toText($key['referenced_column']),
+            'delete_rule'       => DatabaseValue::toText($key['delete_rule']),
         ], $keys);
     }
 
     /**
      * Returns each column's name, type with its size, nullability, character set and collation, in table order.
      *
+     * @param string $table the table, with its prefix
+     *
      * @return list<string>
      */
     private function columnsOf(string $table): array
     {
-        return array_map(strval(...), $this->connection->executeQuery(
+        return DatabaseValue::toTextList($this->connection->executeQuery(
             "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION",
             ['table' => $table],
             ['table' => \PDO::PARAM_STR]
@@ -868,19 +1151,17 @@ class EventLogCleanup
      * Every row stays locked from its copy to the write, whatever the isolation level, so the archive holds the values that were removed.
      * If the write or a copy counts differently from the rows locked, the batch is rolled back.
      *
-     * @param string                                                                                                                                                                                                                                                  $operation  the operation the batch belongs to
-     * @param array{table: string, match: string, write: string, archive: array{copy: string, children: list<array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}>}|null, emails: string|null} $statements the statements of the operation
-     * @param array{fromId: int, toId: int}                                                                                                                                                                                                                           $range      the first and last ID of the batch
+     * @param string                        $operation  the operation the batch belongs to
+     * @param BatchStatements               $statements the statements of the operation
+     * @param array{fromId: int, toId: int} $range      the first and last ID of the batch
      *
      * @return int how many rows were deleted or changed
      */
     private function writeBatch(string $operation, array $statements, array $range): int
     {
-        $batchTypes = ['batchIds' => ArrayParameterType::INTEGER];
-        $params     = $this->params[$operation] + $range;
-        $types      = $this->types[$operation] + self::ID_RANGE_TYPES;
-        $archive    = $statements['archive'];
-        $cascaded   = [];
+        $params   = $this->params[$operation] + $range;
+        $types    = $this->types[$operation] + self::ID_RANGE_TYPES;
+        $cascaded = [];
 
         if (self::ANONYMOUS_CONTACTS === $operation) {
             $this->connection->executeStatement(self::IP_ISOLATION);
@@ -904,56 +1185,9 @@ class EventLogCleanup
             }
 
             if ([] !== $matchingIds && !$familyKept) {
-                foreach (self::ANONYMOUS_CONTACTS === $operation ? $this->contactGuards : [] as $guard) {
-                    $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
-                        'SELECT COUNT(*) FROM '.$guard['table'].' WHERE '.$guard['column'].' IN (:batchIds)',
-                        ['batchIds' => $matchingIds],
-                        $batchTypes
-                    )->fetchOne());
-
-                    if (0 !== $foundRows) {
-                        throw new \RuntimeException('Contact check failed on '.$guard['table'].': '.$foundRows.' rows point at contacts of the batch. The batch was rolled back.');
-                    }
-                }
-
-                foreach (null === $archive ? [] : $archive['children'] as $child) {
-                    $lockedRows = DatabaseValue::toInt($this->connection->executeQuery(
-                        'SELECT COUNT(*) FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds) FOR UPDATE',
-                        ['batchIds' => $matchingIds],
-                        $batchTypes
-                    )->fetchOne());
-
-                    foreach ($child['below'] as $below) {
-                        $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
-                            'SELECT COUNT(*) FROM '.$below['table'].' WHERE '.$below['column'].' IN (SELECT '.$below['referenced'].' FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds))',
-                            ['batchIds' => $matchingIds],
-                            $batchTypes
-                        )->fetchOne());
-
-                        if (0 !== $foundRows) {
-                            throw new \RuntimeException('Archive check failed on '.$below['table'].': '.$foundRows.' rows point at '.$child['source'].' rows of the batch and would change without a copy. The batch was rolled back.');
-                        }
-                    }
-
-                    $copiedRows = $this->copyRows($child['table'], $child['source'], $child['column'], $matchingIds);
-
-                    if ($copiedRows !== $lockedRows) {
-                        throw new \RuntimeException('Archive check failed on '.$child['source'].': '.$copiedRows.' rows copied, '.$lockedRows.' expected. The batch was rolled back.');
-                    }
-
-                    $cascaded[substr($child['source'], strlen($this->dbPrefix))] = $copiedRows;
-                }
-
-                $copiedRows  = null === $archive ? null : $this->connection->executeQuery($archive['copy'], $params, $types)->rowCount();
-                $writtenRows = $this->connection->executeQuery($statements['write'], $params, $types)->rowCount();
-
-                if (null !== $copiedRows && ($copiedRows !== count($matchingIds) || $writtenRows !== $copiedRows)) {
-                    throw new \RuntimeException('Archive check failed on '.$statements['table'].': '.$copiedRows.' rows copied, '.$writtenRows.' written, '.count($matchingIds).' expected. The batch was rolled back.');
-                }
-
-                if ($writtenRows !== count($matchingIds)) {
-                    throw new \RuntimeException('Batch check failed on '.$statements['table'].': '.$writtenRows.' rows written, '.count($matchingIds).' expected. The batch was rolled back.');
-                }
+                $this->checkContactGuards($operation, $matchingIds);
+                $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds);
+                $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
             if (!$familyKept) {
@@ -970,17 +1204,132 @@ class EventLogCleanup
             return $this->writeBatch($operation, $statements, $range);
         }
 
-        foreach (self::ANONYMOUS_CONTACTS === $operation ? $cascaded : [] as $childTable => $rows) {
-            if ($rows > 0) {
-                $this->cascadeRows[$childTable] = ($this->cascadeRows[$childTable] ?? 0) + $rows;
+        $this->recordCascades($operation, $cascaded);
+
+        return $writtenRows;
+    }
+
+    /**
+     * Checks, for the anonymous contacts cleanup, that no table whose foreign key to leads does not cascade points at a contact of the batch.
+     *
+     * @param string              $operation the operation the batch belongs to
+     * @param non-empty-list<int> $batchIds  the IDs of the batch's locked rows
+     *
+     * @return void
+     */
+    private function checkContactGuards(string $operation, array $batchIds): void
+    {
+        foreach (self::ANONYMOUS_CONTACTS === $operation ? $this->contactGuards : [] as $guard) {
+            $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
+                'SELECT COUNT(*) FROM '.$guard['table'].' WHERE '.$guard['column'].' IN (:batchIds)',
+                ['batchIds' => $batchIds],
+                ['batchIds' => ArrayParameterType::INTEGER]
+            )->fetchOne());
+
+            if (0 !== $foundRows) {
+                throw new \RuntimeException('Contact check failed on '.$guard['table'].': '.$foundRows.' rows point at contacts of the batch. The batch was rolled back.');
             }
+        }
+    }
+
+    /**
+     * Locks and copies, with the archive on, the child rows that the cascade of the batch's delete removes,
+     * after checking that no further table points at them.
+     *
+     * @param ArchivePlan|null    $archive  the archive statements, or null when the archive is off
+     * @param non-empty-list<int> $batchIds the IDs of the batch's locked rows
+     *
+     * @return array<string, int> the rows copied from each child table, by table without the prefix
+     */
+    private function archiveChildRows(?array $archive, array $batchIds): array
+    {
+        $batchTypes = ['batchIds' => ArrayParameterType::INTEGER];
+        $cascaded   = [];
+
+        foreach (null === $archive ? [] : $archive['children'] as $child) {
+            $lockedRows = DatabaseValue::toInt($this->connection->executeQuery(
+                'SELECT COUNT(*) FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds) FOR UPDATE',
+                ['batchIds' => $batchIds],
+                $batchTypes
+            )->fetchOne());
+
+            foreach ($child['below'] as $below) {
+                $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
+                    'SELECT COUNT(*) FROM '.$below['table'].' WHERE '.$below['column'].' IN (SELECT '.$below['referenced'].' FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds))',
+                    ['batchIds' => $batchIds],
+                    $batchTypes
+                )->fetchOne());
+
+                if (0 !== $foundRows) {
+                    throw new \RuntimeException('Archive check failed on '.$below['table'].': '.$foundRows.' rows point at '.$child['source'].' rows of the batch and would change without a copy. The batch was rolled back.');
+                }
+            }
+
+            $copiedRows = $this->copyRows($child['table'], $child['source'], $child['column'], $batchIds);
+
+            if ($copiedRows !== $lockedRows) {
+                throw new \RuntimeException('Archive check failed on '.$child['source'].': '.$copiedRows.' rows copied, '.$lockedRows.' expected. The batch was rolled back.');
+            }
+
+            $cascaded[substr($child['source'], strlen($this->dbPrefix))] = $copiedRows;
+        }
+
+        return $cascaded;
+    }
+
+    /**
+     * Copies the batch's rows with the archive on, then deletes or changes them, and checks both counts against the rows locked.
+     *
+     * @param BatchStatements                           $statements the statements of the operation
+     * @param array<string, int|list<int>|list<string>> $params     the batch's parameters
+     * @param array<string, int>                        $types      the batch's parameter types
+     * @param int                                       $expected   how many rows the batch locked
+     *
+     * @return int how many rows were deleted or changed
+     */
+    private function writeRows(array $statements, array $params, array $types, int $expected): int
+    {
+        $archive     = $statements['archive'];
+        $copiedRows  = null === $archive ? null : $this->connection->executeQuery($archive['copy'], $params, $types)->rowCount();
+        $writtenRows = $this->connection->executeQuery($statements['write'], $params, $types)->rowCount();
+
+        if (null !== $copiedRows && ($copiedRows !== $expected || $writtenRows !== $copiedRows)) {
+            throw new \RuntimeException('Archive check failed on '.$statements['table'].': '.$copiedRows.' rows copied, '.$writtenRows.' written, '.$expected.' expected. The batch was rolled back.');
+        }
+
+        if ($writtenRows !== $expected) {
+            throw new \RuntimeException('Batch check failed on '.$statements['table'].': '.$writtenRows.' rows written, '.$expected.' expected. The batch was rolled back.');
         }
 
         return $writtenRows;
     }
 
     /**
-     * @param list<int> $ids
+     * Adds the child rows a committed batch of the anonymous contacts cleanup removed to the run's cascade counts.
+     *
+     * @param string             $operation the operation the batch belongs to
+     * @param array<string, int> $cascaded  the rows copied from each child table, by table without the prefix
+     *
+     * @return void
+     */
+    private function recordCascades(string $operation, array $cascaded): void
+    {
+        foreach (self::ANONYMOUS_CONTACTS === $operation ? $cascaded : [] as $childTable => $rows) {
+            if ($rows > 0) {
+                $this->cascadeRows[$childTable] = ($this->cascadeRows[$childTable] ?? 0) + $rows;
+            }
+        }
+    }
+
+    /**
+     * Copies the rows of a table whose column holds one of these IDs to its archive table.
+     *
+     * @param string    $archiveTable the archive table, with its prefix
+     * @param string    $sourceTable  the table to copy from, with its prefix
+     * @param string    $column       the column that holds the IDs
+     * @param list<int> $ids          the IDs to copy the rows of
+     *
+     * @return int how many rows were copied
      */
     private function copyRows(string $archiveTable, string $sourceTable, string $column, array $ids): int
     {
@@ -991,6 +1340,13 @@ class EventLogCleanup
         )->rowCount();
     }
 
+    /**
+     * Names the archive table of a table or an operation.
+     *
+     * @param string $name the table or the operation, without the prefix
+     *
+     * @return string the archive table, with its prefix
+     */
     private function archiveTableName(string $name): string
     {
         return $this->dbPrefix.self::ARCHIVE_PREFIX.$name;
@@ -1004,6 +1360,8 @@ class EventLogCleanup
      * Rejects an identifier field with no column in leads, and a foreign key that does not come through one column on the contact's id.
      * Rejects a foreign key from leads to itself, because MySQL cannot delete from a table that the same statement reads.
      * Reads the foreign keys of every table the contact cascade reaches, so a key there from another database or from leads stops the run as well.
+     *
+     * @return void
      */
     private function prepareAnonymousContacts(): void
     {
@@ -1020,7 +1378,7 @@ class EventLogCleanup
             []
         )->fetchFirstColumn();
 
-        foreach (array_unique(['email', ...array_map(strval(...), $fields)]) as $field) {
+        foreach (array_unique(['email', ...DatabaseValue::toTextList($fields)]) as $field) {
             if (1 !== preg_match(self::IP_PLAIN_NAME, $field) || !in_array($field, $columns, true)) {
                 throw new \RuntimeException('Cannot tell anonymous contacts apart, because the identifier field '.$field.' has no column in '.$table.'.');
             }
@@ -1063,6 +1421,8 @@ class EventLogCleanup
      *
      * @param string              $table the table the cascade reaches, with its prefix
      * @param array<string, bool> $seen  the tables already read, each with its prefix
+     *
+     * @return void
      */
     private function readCascadeKeys(string $table, array &$seen): void
     {
@@ -1133,6 +1493,8 @@ class EventLogCleanup
      *
      * @param bool           $dryRun          true to only count, so no table is created
      * @param list<int>|null $excludeEmailIds the emails whose rows the run keeps, so their whole family keeps its rows and segments too
+     *
+     * @return void
      */
     private function prepareSegmentUnlink(bool $dryRun, ?array $excludeEmailIds): void
     {
@@ -1183,12 +1545,12 @@ class EventLogCleanup
             $found = [];
 
             foreach ($rows as $row) {
-                $id           = (int) $row['id'];
-                $members[$id] = 1 === (int) $row['closed'];
+                $id           = DatabaseValue::toInt($row['id']);
+                $members[$id] = 1 === DatabaseValue::toNullableInt($row['closed']);
 
-                foreach ([$id, $row['variant_parent_id'], $row['translation_parent_id']] as $relatedId) {
-                    if (null !== $relatedId && !isset($queried[(int) $relatedId])) {
-                        $found[(int) $relatedId] = true;
+                foreach ([$id, DatabaseValue::toNullableInt($row['variant_parent_id']), DatabaseValue::toNullableInt($row['translation_parent_id'])] as $relatedId) {
+                    if (null !== $relatedId && !isset($queried[$relatedId])) {
+                        $found[$relatedId] = true;
                     }
                 }
             }
@@ -1232,12 +1594,14 @@ class EventLogCleanup
         $members = [];
         $kept    = [];
 
-        foreach ($emailIds as $emailId) {
-            if (null === $emailId || isset($seen[(int) $emailId])) {
+        foreach ($emailIds as $rawEmailId) {
+            $emailId = DatabaseValue::toNullableInt($rawEmailId);
+
+            if (null === $emailId || isset($seen[$emailId])) {
                 continue;
             }
 
-            $family = $this->readFamily((int) $emailId, $lock);
+            $family = $this->readFamily($emailId, $lock);
             $seen += $family;
 
             if (!$this->mustStayWhole($family)) {
@@ -1271,7 +1635,7 @@ class EventLogCleanup
             return [];
         }
 
-        return array_map(intval(...), $this->connection->executeQuery(
+        return DatabaseValue::toIntList($this->connection->executeQuery(
             'SELECT email_id FROM '.$this->dbPrefix.self::EMAIL_LIST_XREF.' WHERE email_id IN (:emailIds)'.($lock ? ' FOR UPDATE' : ''),
             ['emailIds' => $emailIds],
             ['emailIds' => ArrayParameterType::INTEGER]
@@ -1281,6 +1645,8 @@ class EventLogCleanup
     /**
      * Counts, on a dry run, the segment links the email_stats cleanup would remove and the emails they belong to,
      * and keeps the rows of the closed emails whose family has to stay whole, so the counts that follow leave them out.
+     *
+     * @return void
      */
     private function countSegmentLinks(): void
     {
@@ -1446,29 +1812,77 @@ class EventLogCleanup
         $ids   = [];
         $split = in_array($filter['operator'] ?? null, self::SEGMENT_LIST_OPERATORS, true);
 
-        foreach ([$filter['properties']['filter'] ?? null, $filter['filter'] ?? null] as $value) {
-            if ($split && is_string($value)) {
-                $value = explode('|', $value);
-            }
+        foreach ($this->filterValuesOf($filter) as $value) {
+            foreach ($this->itemsOf($value, $split) as $item) {
+                $id = $this->emailIdOf($item);
 
-            foreach (is_array($value) ? $value : [$value] as $item) {
-                if (null === $item || '' === $item) {
-                    continue;
-                }
-
-                if (is_string($item) && ctype_digit($item)) {
-                    $item = (int) $item;
-                }
-
-                if (!is_int($item) || $item < 1) {
+                if (false === $id) {
                     return null;
                 }
 
-                $ids[] = $item;
+                if (null !== $id) {
+                    $ids[] = $id;
+                }
             }
         }
 
         return $ids;
+    }
+
+    /**
+     * Lists the items of one value of a filter. With the in and not in operators, a text value holds items separated by |.
+     *
+     * @param mixed $value the value
+     * @param bool  $split true to split a text value on |
+     *
+     * @return array<mixed> the items
+     */
+    private function itemsOf(mixed $value, bool $split): array
+    {
+        if ($split && is_string($value)) {
+            $value = explode('|', $value);
+        }
+
+        return is_array($value) ? $value : [$value];
+    }
+
+    /**
+     * Reads one item of a filter's value as an email ID.
+     *
+     * @param mixed $item the item
+     *
+     * @return int|false|null the email ID, null for an empty item, false when the item is not an email ID
+     */
+    private function emailIdOf(mixed $item): int|false|null
+    {
+        if (null === $item || '' === $item) {
+            return null;
+        }
+
+        if (is_string($item) && ctype_digit($item)) {
+            $item = (int) $item;
+        }
+
+        return is_int($item) && $item >= 1 ? $item : false;
+    }
+
+    /**
+     * Reads the two places a filter keeps its value: the filter key of its properties, and the older filter key.
+     * Properties that are not an array hold no value, except an object, which stops the read as PHP would.
+     *
+     * @param array<mixed> $filter one filter of a segment
+     *
+     * @return array{mixed, mixed} the value in its properties, then the older value, each null when missing
+     */
+    private function filterValuesOf(array $filter): array
+    {
+        $properties = $filter['properties'] ?? null;
+
+        if (is_object($properties)) {
+            throw new \Error('Cannot use object of type '.$properties::class.' as array');
+        }
+
+        return [is_array($properties) ? ($properties['filter'] ?? null) : null, $filter['filter'] ?? null];
     }
 
     /**
@@ -1561,31 +1975,73 @@ class EventLogCleanup
         }, $found['users']));
 
         $max    = $this->connection->executeQuery('SELECT MAX(id) FROM '.$table, [], [])->fetchOne();
-        $upper  = null === $max ? 0 : (int) $max - self::IP_KEEP_NEWEST;
+        $upper  = null === $max ? 0 : DatabaseValue::toInt($max) - self::IP_KEEP_NEWEST;
         $ranges = $this->ipRanges($upper);
 
-        $selectSql  = 'SELECT a.id FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused.' ORDER BY a.id LIMIT ';
-        $countSql   = 'SELECT COUNT(*) FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused;
-        $statements = [
-            'table'  => $table,
-            'lock'   => 'SELECT id FROM '.$table.' WHERE id IN (:batchIds) ORDER BY id FOR UPDATE SKIP LOCKED',
-            'check'  => 'SELECT a.id FROM '.$table.' a WHERE a.id IN (:batchIds) AND '.$unused.' ORDER BY a.id',
-            'copy'   => $copy,
-            'delete' => 'DELETE LOW_PRIORITY FROM '.$table.' WHERE '.$table.'.id IN (:batchIds)',
+        $scan = [
+            'select'     => 'SELECT a.id FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused.' ORDER BY a.id LIMIT ',
+            'count'      => 'SELECT COUNT(*) FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused,
+            'batchSize'  => $batchSize,
+            'statements' => [
+                'table'  => $table,
+                'lock'   => 'SELECT id FROM '.$table.' WHERE id IN (:batchIds) ORDER BY id FOR UPDATE SKIP LOCKED',
+                'check'  => 'SELECT a.id FROM '.$table.' a WHERE a.id IN (:batchIds) AND '.$unused.' ORDER BY a.id',
+                'copy'   => $copy,
+                'delete' => 'DELETE LOW_PRIORITY FROM '.$table.' WHERE '.$table.'.id IN (:batchIds)',
+            ],
+            'found'      => $found,
         ];
 
-        if ($output->isVerbose()) {
-            if ($upper >= 1) {
-                $output->writeln('Checking ip_addresses IDs up to '.$upper.', slice '.$this->ipSlice.' of '.$this->ipSlices.', in blocks of '.self::IP_SLICE_BLOCK.'. The newest '.self::IP_KEEP_NEWEST.' IDs are left out.');
-            }
+        $this->printIpPlan($upper, $dryRun, $scan, $output);
 
-            $printed = $dryRun ? [$countSql] : array_filter([$selectSql.$batchSize, self::IP_ISOLATION, $statements['lock'], $statements['check'], $statements['copy'], $statements['delete']]);
+        [$total, $kept, $reached] = $this->scanIpRanges($ranges, $scan, $dryRun, $output);
 
-            foreach ($printed as $sql) {
-                $output->writeln($sql);
-            }
+        $this->ipMessage = $this->ipRunMessage($upper, $ranges, $reached, $kept, $dryRun);
+
+        return $total;
+    }
+
+    /**
+     * Prints, when verbose, the IDs the ip_addresses cleanup checks and the statements it runs.
+     *
+     * @param int             $upper  the highest ID to check
+     * @param bool            $dryRun true when the run only counts
+     * @param IpScan          $scan   the statements of the run
+     * @param OutputInterface $output prints the plan
+     *
+     * @return void
+     */
+    private function printIpPlan(int $upper, bool $dryRun, array $scan, OutputInterface $output): void
+    {
+        if (!$output->isVerbose()) {
+            return;
         }
 
+        if ($upper >= 1) {
+            $output->writeln('Checking ip_addresses IDs up to '.$upper.', slice '.$this->ipSlice.' of '.$this->ipSlices.', in blocks of '.self::IP_SLICE_BLOCK.'. The newest '.self::IP_KEEP_NEWEST.' IDs are left out.');
+        }
+
+        $statements = $scan['statements'];
+        $printed    = $dryRun ? [$scan['count']] : array_filter([$scan['select'].$scan['batchSize'], self::IP_ISOLATION, $statements['lock'], $statements['check'], $statements['copy'], $statements['delete']]);
+
+        foreach ($printed as $sql) {
+            $output->writeln($sql);
+        }
+    }
+
+    /**
+     * Checks every range of the run's slice until the row limit is reached, and puts back the lock waits it lowered, also when a batch fails.
+     * A failure to put them back after a failed batch is ignored, so the batch's own error is the one thrown.
+     *
+     * @param list<array{0: int, 1: int}> $ranges the first and last ID of each range, in ID order
+     * @param IpScan                      $scan   the statements of the run
+     * @param bool                        $dryRun true to count only
+     * @param OutputInterface             $output prints one line per range when verbose
+     *
+     * @return array{0: int, 1: int, 2: int} the rows deleted or counted, the rows kept for a later run, and the last ID reached
+     */
+    private function scanIpRanges(array $ranges, array $scan, bool $dryRun, OutputInterface $output): array
+    {
         $total   = 0;
         $kept    = 0;
         $reached = 0;
@@ -1597,56 +2053,15 @@ class EventLogCleanup
                     break;
                 }
 
-                $rangeTotal = 0;
-                $rangeKept  = 0;
-                $lastId     = $from - 1;
-
-                while ($lastId < $to && 0 !== $this->rowsLeft) {
-                    $window = ['lastId' => $lastId, 'toId' => min($lastId + self::IP_SCAN_SPAN, $to)];
-
-                    if ($dryRun) {
-                        $rangeTotal += (int) $this->connection->executeQuery($countSql, $window, self::IP_WINDOW_TYPES)->fetchOne();
-                        $lastId = $window['toId'];
-
-                        continue;
-                    }
-
-                    do {
-                        $limit = null === $this->rowsLeft ? $batchSize : min($batchSize, $this->rowsLeft);
-                        $ids   = array_map(intval(...), $this->connection->executeQuery($selectSql.$limit, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
-
-                        if ([] !== $ids) {
-                            $saved ??= $this->limitIpLockWaits($output);
-                            $written = $this->writeIpBatch($statements, $ids, $found);
-                            $rangeTotal += $written;
-                            $rangeKept += count($ids) - $written;
-
-                            if (null !== $this->rowsLeft) {
-                                $this->rowsLeft = max(0, $this->rowsLeft - $written);
-                            }
-                        }
-
-                        $window['lastId'] = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
-                    } while ($window['lastId'] < $window['toId'] && 0 !== $this->rowsLeft);
-
-                    $lastId = $window['lastId'];
-                }
-
-                if ($output->isVerbose()) {
-                    $output->writeln('IDs '.$from.' to '.$lastId.': '.($dryRun ? $rangeTotal.' would be deleted.' : $rangeTotal.' deleted, '.$rangeKept.' kept for a later run.'));
-                }
+                [$rangeTotal, $rangeKept, $lastId] = $this->scanIpRange($from, $to, $scan, $dryRun, $saved, $output);
+                $this->printIpRange($from, $lastId, $rangeTotal, $rangeKept, $dryRun, $output);
 
                 $total += $rangeTotal;
                 $kept += $rangeKept;
                 $reached = $lastId;
             }
         } catch (\Throwable $throwable) {
-            if (null !== $saved) {
-                try {
-                    $this->restoreIpLockWaits($saved, $output);
-                } catch (\Throwable) {
-                }
-            }
+            $this->restoreAfterFailure($saved, $output);
 
             throw $throwable;
         }
@@ -1655,21 +2070,148 @@ class EventLogCleanup
             $this->restoreIpLockWaits($saved, $output);
         }
 
+        return [$total, $kept, $reached];
+    }
+
+    /**
+     * Puts back the lock waits after a failed batch when the run lowered them, and ignores a failure to do so.
+     *
+     * @param array{0: int, 1: int}|null $saved  the lock waits to put back, or null when the run did not lower them
+     * @param OutputInterface            $output prints the statement when verbose
+     *
+     * @return void
+     */
+    private function restoreAfterFailure(?array $saved, OutputInterface $output): void
+    {
+        if (null === $saved) {
+            return;
+        }
+
+        try {
+            $this->restoreIpLockWaits($saved, $output);
+        } catch (\Throwable) {
+        }
+    }
+
+    /**
+     * Checks the windows of one range, counting their unused rows on a dry run and deleting them otherwise.
+     *
+     * @param int                        $from   the first ID of the range
+     * @param int                        $to     the last ID of the range
+     * @param IpScan                     $scan   the statements of the run
+     * @param bool                       $dryRun true to count only
+     * @param array{0: int, 1: int}|null $saved  the lock waits before the run lowered them, or null until it does
+     * @param OutputInterface            $output prints the lowered lock waits when verbose
+     *
+     * @return array{0: int, 1: int, 2: int} the rows deleted or counted, the rows kept for a later run, and the last ID reached
+     */
+    private function scanIpRange(int $from, int $to, array $scan, bool $dryRun, ?array &$saved, OutputInterface $output): array
+    {
+        $rangeTotal = 0;
+        $rangeKept  = 0;
+        $lastId     = $from - 1;
+
+        while ($lastId < $to && 0 !== $this->rowsLeft) {
+            $window = ['lastId' => $lastId, 'toId' => min($lastId + self::IP_SCAN_SPAN, $to)];
+
+            if ($dryRun) {
+                $rangeTotal += DatabaseValue::toInt($this->connection->executeQuery($scan['count'], $window, self::IP_WINDOW_TYPES)->fetchOne());
+                $lastId = $window['toId'];
+
+                continue;
+            }
+
+            [$written, $kept, $lastId] = $this->writeIpWindow($window, $scan, $saved, $output);
+            $rangeTotal += $written;
+            $rangeKept += $kept;
+        }
+
+        return [$rangeTotal, $rangeKept, $lastId];
+    }
+
+    /**
+     * Deletes the unused rows of one window in batches, and lowers the lock waits before the first batch of the run.
+     *
+     * @param array{lastId: int, toId: int} $window the ID after which the window starts, and its last ID
+     * @param IpScan                        $scan   the statements of the run
+     * @param array{0: int, 1: int}|null    $saved  the lock waits before the run lowered them, or null until it does
+     * @param OutputInterface               $output prints the lowered lock waits when verbose
+     *
+     * @return array{0: int, 1: int, 2: int} the rows deleted, the rows kept for a later run, and the last ID reached
+     */
+    private function writeIpWindow(array $window, array $scan, ?array &$saved, OutputInterface $output): array
+    {
+        $written = 0;
+        $kept    = 0;
+
+        do {
+            $limit = null === $this->rowsLeft ? $scan['batchSize'] : min($scan['batchSize'], $this->rowsLeft);
+            $ids   = DatabaseValue::toIntList($this->connection->executeQuery($scan['select'].$limit, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+
+            if ([] !== $ids) {
+                $saved ??= $this->limitIpLockWaits($output);
+                $batchWritten = $this->writeIpBatch($scan['statements'], $ids, $scan['found']);
+                $written += $batchWritten;
+                $kept += count($ids) - $batchWritten;
+
+                if (null !== $this->rowsLeft) {
+                    $this->rowsLeft = max(0, $this->rowsLeft - $batchWritten);
+                }
+            }
+
+            $window['lastId'] = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
+        } while ($window['lastId'] < $window['toId'] && 0 !== $this->rowsLeft);
+
+        return [$written, $kept, $window['lastId']];
+    }
+
+    /**
+     * Prints, when verbose, what one range of the run's slice found.
+     *
+     * @param int             $from       the first ID of the range
+     * @param int             $lastId     the last ID the range reached
+     * @param int             $rangeTotal the rows deleted or counted
+     * @param int             $rangeKept  the rows kept for a later run
+     * @param bool            $dryRun     true when the run only counts
+     * @param OutputInterface $output     prints the line
+     *
+     * @return void
+     */
+    private function printIpRange(int $from, int $lastId, int $rangeTotal, int $rangeKept, bool $dryRun, OutputInterface $output): void
+    {
+        if ($output->isVerbose()) {
+            $output->writeln('IDs '.$from.' to '.$lastId.': '.($dryRun ? $rangeTotal.' would be deleted.' : $rangeTotal.' deleted, '.$rangeKept.' kept for a later run.'));
+        }
+    }
+
+    /**
+     * Describes which IDs the ip_addresses cleanup checked, and the rows it kept for a later run.
+     *
+     * @param int                         $upper   the highest ID to check
+     * @param list<array{0: int, 1: int}> $ranges  the first and last ID of each range, in ID order
+     * @param int                         $reached the last ID the run reached
+     * @param int                         $kept    the rows kept for a later run
+     * @param bool                        $dryRun  true when the run only counted
+     *
+     * @return string the sentences to add to the run's message, each starting with a space
+     */
+    private function ipRunMessage(int $upper, array $ranges, int $reached, int $kept, bool $dryRun): string
+    {
         if ($upper < 1) {
-            $this->ipMessage = ' The ip_addresses cleanup checked no IDs, because none is older than the newest '.self::IP_KEEP_NEWEST.'.';
+            $message = ' The ip_addresses cleanup checked no IDs, because none is older than the newest '.self::IP_KEEP_NEWEST.'.';
         } elseif ([] !== $ranges && $reached < $ranges[array_key_last($ranges)][1]) {
-            $this->ipMessage = ' The ip_addresses cleanup stopped at ID '.$reached.', before it checked '.(1 === $this->ipSlices ? 'every ID' : 'all of slice '.$this->ipSlice.' of '.$this->ipSlices.' of the IDs').' up to '.$upper.'.';
+            $message = ' The ip_addresses cleanup stopped at ID '.$reached.', before it checked '.(1 === $this->ipSlices ? 'every ID' : 'all of slice '.$this->ipSlice.' of '.$this->ipSlices.' of the IDs').' up to '.$upper.'.';
         } elseif (1 === $this->ipSlices) {
-            $this->ipMessage = ' The ip_addresses cleanup checked every ID up to '.$upper.' and left out the newest '.self::IP_KEEP_NEWEST.' IDs.';
+            $message = ' The ip_addresses cleanup checked every ID up to '.$upper.' and left out the newest '.self::IP_KEEP_NEWEST.' IDs.';
         } else {
-            $this->ipMessage = ' The ip_addresses cleanup checked slice '.$this->ipSlice.' of '.$this->ipSlices.' of the IDs up to '.$upper.' and left out the newest '.self::IP_KEEP_NEWEST.' IDs.';
+            $message = ' The ip_addresses cleanup checked slice '.$this->ipSlice.' of '.$this->ipSlices.' of the IDs up to '.$upper.' and left out the newest '.self::IP_KEEP_NEWEST.' IDs.';
         }
 
         if (!$dryRun && $kept > 0) {
-            $this->ipMessage .= ' '.$kept.' ip_addresses rows were in use or locked when their batch ran, so they were kept for a later run.';
+            $message .= ' '.$kept.' ip_addresses rows were in use or locked when their batch ran, so they were kept for a later run.';
         }
 
-        return $total;
+        return $message;
     }
 
     /**
@@ -1680,7 +2222,7 @@ class EventLogCleanup
      * @param string          $table  the ip_addresses table with its prefix
      * @param OutputInterface $output prints the users and each added index when verbose
      *
-     * @return array{keys: list<string>, columns: list<string>, users: list<string>} the keys and the users as table.column in sorted order, and the key column names
+     * @return AddressUsers the keys and the users as table.column in sorted order, and the key column names
      */
     private function findAddressUsers(string $table, OutputInterface $output): array
     {
@@ -1708,22 +2250,7 @@ class EventLogCleanup
         }
 
         if ([] !== $archives) {
-            $indexed = [];
-            $indexes = $this->connection->executeQuery(
-                'SELECT DISTINCT TABLE_NAME AS table_name, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND SEQ_IN_INDEX = 1 AND COLUMN_NAME IN (:columns)',
-                ['columns' => $found['columns']],
-                ['columns' => ArrayParameterType::STRING]
-            )->fetchAllAssociative();
-
-            foreach ($indexes as $index) {
-                $indexed[$index['table_name'].'.'.$index['column_name']] = true;
-            }
-
-            $missing = array_values(array_filter($archives, static fn (string $archive): bool => !isset($indexed[$archive])));
-
-            if ([] !== $missing) {
-                $this->addArchiveIndexes($missing, $output);
-            }
+            $this->indexArchiveUsers($archives, $found['columns'], $output);
         }
 
         if ($output->isVerbose()) {
@@ -1731,6 +2258,35 @@ class EventLogCleanup
         }
 
         return ['keys' => $found['keys'], 'columns' => $found['columns'], 'users' => $users];
+    }
+
+    /**
+     * Adds an index to each of these archive table columns that has none.
+     *
+     * @param non-empty-list<string> $archives the archive tables and columns as table.column
+     * @param list<string>           $columns  the column names that point at ip_addresses
+     * @param OutputInterface        $output   prints each added index when verbose
+     *
+     * @return void
+     */
+    private function indexArchiveUsers(array $archives, array $columns, OutputInterface $output): void
+    {
+        $indexed = [];
+        $indexes = $this->connection->executeQuery(
+            'SELECT DISTINCT TABLE_NAME AS table_name, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND SEQ_IN_INDEX = 1 AND COLUMN_NAME IN (:columns)',
+            ['columns' => $columns],
+            ['columns' => ArrayParameterType::STRING]
+        )->fetchAllAssociative();
+
+        foreach ($indexes as $index) {
+            $indexed[DatabaseValue::toText($index['table_name']).'.'.DatabaseValue::toText($index['column_name'])] = true;
+        }
+
+        $missing = array_values(array_filter($archives, static fn (string $archive): bool => !isset($indexed[$archive])));
+
+        if ([] !== $missing) {
+            $this->addArchiveIndexes($missing, $output);
+        }
     }
 
     /**
@@ -1756,16 +2312,16 @@ class EventLogCleanup
         $columns = [];
 
         foreach ($rows as $key) {
-            if (1 !== (int) $key['same_database']) {
-                throw new \RuntimeException('Cannot clean '.$table.', because '.$key['child_schema'].'.'.$key['child_table'].' in another database points at it.');
+            if (1 !== DatabaseValue::toInt($key['same_database'])) {
+                throw new \RuntimeException('Cannot clean '.$table.', because '.DatabaseValue::toText($key['child_schema']).'.'.DatabaseValue::toText($key['child_table']).' in another database points at it.');
             }
 
             if ('id' !== $key['referenced_column']) {
-                throw new \RuntimeException('Cannot clean '.$table.', because the key from '.$key['child_table'].'.'.$key['child_column'].' points at its '.$key['referenced_column'].' column instead of its id.');
+                throw new \RuntimeException('Cannot clean '.$table.', because the key from '.DatabaseValue::toText($key['child_table']).'.'.DatabaseValue::toText($key['child_column']).' points at its '.DatabaseValue::toText($key['referenced_column']).' column instead of its id.');
             }
 
-            $childTable  = (string) $key['child_table'];
-            $childColumn = (string) $key['child_column'];
+            $childTable  = DatabaseValue::toText($key['child_table']);
+            $childColumn = DatabaseValue::toText($key['child_column']);
 
             foreach ([$childTable, $childColumn] as $name) {
                 if (1 !== preg_match(self::IP_PLAIN_NAME, $name)) {
@@ -1795,7 +2351,7 @@ class EventLogCleanup
     private function listAddressColumns(array $columns): array
     {
         $list = array_map(
-            static fn (array $row): string => $row['table_name'].'.'.$row['column_name'],
+            static fn (array $row): string => DatabaseValue::toText($row['table_name']).'.'.DatabaseValue::toText($row['column_name']),
             $this->connection->executeQuery(
                 "SELECT c.TABLE_NAME AS table_name, c.COLUMN_NAME AS column_name FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' AND c.COLUMN_NAME IN (:columns)",
                 ['columns' => $columns],
@@ -1813,10 +2369,12 @@ class EventLogCleanup
      *
      * @param non-empty-list<string> $users  the archive tables and columns as table.column
      * @param OutputInterface        $output prints each statement when verbose
+     *
+     * @return void
      */
     private function addArchiveIndexes(array $users, OutputInterface $output): void
     {
-        $savedTimeout = (int) $this->connection->executeQuery('SELECT @@SESSION.lock_wait_timeout', [], [])->fetchOne();
+        $savedTimeout = DatabaseValue::toInt($this->connection->executeQuery('SELECT @@SESSION.lock_wait_timeout', [], [])->fetchOne());
         $statements   = ['SET SESSION lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT];
 
         foreach ($users as $user) {
@@ -1858,7 +2416,8 @@ class EventLogCleanup
             throw new \RuntimeException('Cannot read the lock wait timeouts of this session.');
         }
 
-        $sql = 'SET SESSION innodb_lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT.', lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT;
+        $waits = [DatabaseValue::toInt($saved[0]), DatabaseValue::toInt($saved[1])];
+        $sql   = 'SET SESSION innodb_lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT.', lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT;
 
         if ($output->isVerbose()) {
             $output->writeln($sql);
@@ -1866,7 +2425,7 @@ class EventLogCleanup
 
         $this->connection->executeStatement($sql);
 
-        return [(int) $saved[0], (int) $saved[1]];
+        return $waits;
     }
 
     /**
@@ -1874,6 +2433,8 @@ class EventLogCleanup
      *
      * @param array{0: int, 1: int} $saved  the innodb_lock_wait_timeout and lock_wait_timeout to put back
      * @param OutputInterface       $output prints the statement when verbose
+     *
+     * @return void
      */
     private function restoreIpLockWaits(array $saved, OutputInterface $output): void
     {
@@ -1945,11 +2506,11 @@ class EventLogCleanup
         $this->connection->beginTransaction();
 
         try {
-            $free    = array_map(intval(...), $this->connection->executeQuery($statements['lock'], ['batchIds' => $ids], $batchTypes)->fetchFirstColumn());
+            $free    = DatabaseValue::toIntList($this->connection->executeQuery($statements['lock'], ['batchIds' => $ids], $batchTypes)->fetchFirstColumn());
             $written = 0;
 
             if ([] !== $free) {
-                $free = array_map(intval(...), $this->connection->executeQuery($statements['check'], ['batchIds' => $free], $batchTypes)->fetchFirstColumn());
+                $free = DatabaseValue::toIntList($this->connection->executeQuery($statements['check'], ['batchIds' => $free], $batchTypes)->fetchFirstColumn());
             }
 
             if ([] !== $free) {
@@ -1981,6 +2542,13 @@ class EventLogCleanup
         }
     }
 
+    /**
+     * Optimizes every table of the database in one statement, and logs a failure before it throws it on.
+     *
+     * @param OutputInterface $output prints the statement when verbose
+     *
+     * @return string what was optimized
+     */
     public function optimizeTables(OutputInterface $output): string
     {
         try {
@@ -2010,13 +2578,15 @@ class EventLogCleanup
     }
 
     /**
-     * @return array<string>
+     * Lists every table of the database.
+     *
+     * @return list<string> the table names
      */
     private function getAllTables(): array
     {
         $sql       = 'SHOW TABLES';
         $statement = $this->connection->executeQuery($sql);
 
-        return $statement->fetchFirstColumn();
+        return DatabaseValue::toTextList($statement->fetchFirstColumn());
     }
 }
