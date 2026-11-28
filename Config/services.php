@@ -20,6 +20,7 @@ return static function (ContainerConfigurator $configurator): void {
 
     $excludes = [
         'Service/EventLogCleanup.php',
+        'Service/DatabaseValue.php',
     ];
 
     $services->load('MauticPlugin\\HousekeepingBundle\\', '../')

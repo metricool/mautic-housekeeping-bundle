@@ -330,6 +330,7 @@ class EventLogCleanup
     }
 
     /**
+     * Deletes or changes the old rows of the chosen operations, or counts them on a dry run, and describes what it did.
      * Each run starts from the default conditions, so nothing an earlier run added to them is kept.
      * A run with $maxRows stops once it has deleted or changed that many rows in all, and later operations do not start.
      * Rows removed through a foreign key cascade are not counted, and neither are the segment links that the segment unlink removes.
@@ -338,8 +339,17 @@ class EventLogCleanup
      * The ip_addresses cleanup runs last, outside the transactions of the other operations, and needs $batchSize outside a dry run.
      * The anonymous contacts cleanup needs $batchSize outside a dry run too, and its rows are counted as contacts, without the rows its cascade removes.
      *
-     * @param non-empty-array<string, bool> $operations
-     * @param list<int>|null                $excludeEmailIds
+     * @param int                           $daysOld         how old a row must be, in days
+     * @param int|null                      $campaignId      the campaign whose event log rows to clean, or null for every campaign
+     * @param bool                          $dryRun          true to only count
+     * @param non-empty-array<string, bool> $operations      each operation, with true when it runs
+     * @param OutputInterface               $output          prints the statements when verbose
+     * @param list<int>|null                $excludeEmailIds the emails whose rows the run keeps
+     * @param int|null                      $batchSize       the most rows one batch writes, or null to write each operation at once
+     * @param int|null                      $maxRows         the most rows the run deletes or changes in all, or null for no limit
+     * @param bool                          $archive         true to copy every row to a housekeeping_archive_ table before it is written
+     *
+     * @return string the run's message
      */
     public function deleteEventLogEntries(int $daysOld, ?int $campaignId, bool $dryRun, array $operations, OutputInterface $output, ?array $excludeEmailIds = null, ?int $batchSize = null, ?int $maxRows = null, bool $archive = false): string
     {
@@ -468,7 +478,7 @@ class EventLogCleanup
 
                 $sql                = 'SELECT COUNT(1) as cnt FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
                 $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
-                $result[$operation] = $statement->fetchOne();
+                $result[$operation] = DatabaseValue::toInt($statement->fetchOne());
 
                 if ($output->isVerbose()) {
                     $output->writeln($sql);
@@ -625,6 +635,12 @@ class EventLogCleanup
      * a long list of IDs can make MySQL give up the range analysis on a table with many indexes and scan the whole table.
      * A selected batch is written in windows of fewer than MAX_ID_SPAN IDs, so rows spread thinly among rows the conditions keep
      * do not lock a long stretch of them, and every window of one select is written before the next select.
+     *
+     * @param string          $operation the operation to run
+     * @param int             $batchSize the most rows one select returns
+     * @param OutputInterface $output    prints the select and the write when verbose
+     *
+     * @return int how many rows were deleted or changed
      */
     private function runOperationInBatches(string $operation, int $batchSize, OutputInterface $output): int
     {
@@ -668,7 +684,7 @@ class EventLogCleanup
                 break;
             }
 
-            $ids = array_map(intval(...), $ids);
+            $ids = DatabaseValue::toIntList($ids);
 
             foreach ($this->windowsOf($ids) as $window) {
                 $range       = ['fromId' => $window[0], 'toId' => $window[count($window) - 1]];
@@ -852,8 +868,11 @@ class EventLogCleanup
      * Every row stays locked from its copy to the write, whatever the isolation level, so the archive holds the values that were removed.
      * If the write or a copy counts differently from the rows locked, the batch is rolled back.
      *
-     * @param array{table: string, match: string, write: string, archive: array{copy: string, children: list<array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}>}|null, emails: string|null} $statements
-     * @param array{fromId: int, toId: int}                                                                                                                                                                                                                           $range
+     * @param string                                                                                                                                                                                                                                                  $operation  the operation the batch belongs to
+     * @param array{table: string, match: string, write: string, archive: array{copy: string, children: list<array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}>}|null, emails: string|null} $statements the statements of the operation
+     * @param array{fromId: int, toId: int}                                                                                                                                                                                                                           $range      the first and last ID of the batch
+     *
+     * @return int how many rows were deleted or changed
      */
     private function writeBatch(string $operation, array $statements, array $range): int
     {
@@ -871,7 +890,7 @@ class EventLogCleanup
         $familyKept = false;
 
         try {
-            $matchingIds = array_map(intval(...), $this->connection->executeQuery($statements['match'], $params, $types)->fetchFirstColumn());
+            $matchingIds = DatabaseValue::toIntList($this->connection->executeQuery($statements['match'], $params, $types)->fetchFirstColumn());
 
             if (null !== $this->rowsLeft && count($matchingIds) > $this->rowsLeft) {
                 $matchingIds    = array_slice($matchingIds, 0, $this->rowsLeft);
@@ -886,11 +905,11 @@ class EventLogCleanup
 
             if ([] !== $matchingIds && !$familyKept) {
                 foreach (self::ANONYMOUS_CONTACTS === $operation ? $this->contactGuards : [] as $guard) {
-                    $foundRows = (int) $this->connection->executeQuery(
+                    $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
                         'SELECT COUNT(*) FROM '.$guard['table'].' WHERE '.$guard['column'].' IN (:batchIds)',
                         ['batchIds' => $matchingIds],
                         $batchTypes
-                    )->fetchOne();
+                    )->fetchOne());
 
                     if (0 !== $foundRows) {
                         throw new \RuntimeException('Contact check failed on '.$guard['table'].': '.$foundRows.' rows point at contacts of the batch. The batch was rolled back.');
@@ -898,18 +917,18 @@ class EventLogCleanup
                 }
 
                 foreach (null === $archive ? [] : $archive['children'] as $child) {
-                    $lockedRows = (int) $this->connection->executeQuery(
+                    $lockedRows = DatabaseValue::toInt($this->connection->executeQuery(
                         'SELECT COUNT(*) FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds) FOR UPDATE',
                         ['batchIds' => $matchingIds],
                         $batchTypes
-                    )->fetchOne();
+                    )->fetchOne());
 
                     foreach ($child['below'] as $below) {
-                        $foundRows = (int) $this->connection->executeQuery(
+                        $foundRows = DatabaseValue::toInt($this->connection->executeQuery(
                             'SELECT COUNT(*) FROM '.$below['table'].' WHERE '.$below['column'].' IN (SELECT '.$below['referenced'].' FROM '.$child['source'].' WHERE '.$child['column'].' IN (:batchIds))',
                             ['batchIds' => $matchingIds],
                             $batchTypes
-                        )->fetchOne();
+                        )->fetchOne());
 
                         if (0 !== $foundRows) {
                             throw new \RuntimeException('Archive check failed on '.$below['table'].': '.$foundRows.' rows point at '.$child['source'].' rows of the batch and would change without a copy. The batch was rolled back.');
@@ -1069,6 +1088,8 @@ class EventLogCleanup
      * Counts, on a dry run, the rows that the cascade would remove with the anonymous contacts, for each child table that has some.
      * It also counts, for each table one level further down, the rows that point at those child rows, each row once.
      * A run with the archive stops on such a row, and a run without it removes or changes it, or stops where its key blocks the delete.
+     *
+     * @return void
      */
     private function countContactCascades(): void
     {
@@ -1077,11 +1098,11 @@ class EventLogCleanup
 
         foreach ($this->findCascadeChildren($this->dbPrefix.self::ANONYMOUS_CONTACTS, true) as $child => $childColumn) {
             $childRows = $child.' WHERE '.$child.'.'.$childColumn.' IN ('.$contacts.')';
-            $rows      = (int) $this->connection->executeQuery(
+            $rows      = DatabaseValue::toInt($this->connection->executeQuery(
                 'SELECT COUNT(*) FROM '.$childRows,
                 $this->params[self::ANONYMOUS_CONTACTS],
                 $this->types[self::ANONYMOUS_CONTACTS]
-            )->fetchOne();
+            )->fetchOne());
 
             if ($rows > 0) {
                 $this->cascadeRows[substr($child, strlen($this->dbPrefix))] = $rows;
@@ -1093,11 +1114,11 @@ class EventLogCleanup
         }
 
         foreach ($conditions as $below => $pointers) {
-            $rows = (int) $this->connection->executeQuery(
+            $rows = DatabaseValue::toInt($this->connection->executeQuery(
                 'SELECT COUNT(*) FROM '.$below.' WHERE '.implode(' OR ', $pointers),
                 $this->params[self::ANONYMOUS_CONTACTS],
                 $this->types[self::ANONYMOUS_CONTACTS]
-            )->fetchOne();
+            )->fetchOne());
 
             if ($rows > 0) {
                 $this->belowRows[substr($below, strlen($this->dbPrefix))] = $rows;
@@ -1455,6 +1476,11 @@ class EventLogCleanup
      * Returns null when the search finds no newer row, or the table has no date column to go by.
      * The result only limits how far the select reads. The select and the write still check the conditions, so a row out of date order
      * can move the result, but a row newer than the cutoff is never removed, and an older one is at most left for a later run.
+     *
+     * @param string $operation the operation whose rows are searched
+     * @param string $table     the operation's table, with its prefix
+     *
+     * @return int|null the first ID newer than the cutoff, or null when there is none to go by
      */
     private function findFirstNewerId(string $operation, string $table): ?int
     {
@@ -1462,14 +1488,20 @@ class EventLogCleanup
             return null;
         }
 
-        [$low, $high] = $this->connection->executeQuery('SELECT MIN(id), MAX(id) FROM '.$table, [], [])->fetchNumeric();
+        $bounds = $this->connection->executeQuery('SELECT MIN(id), MAX(id) FROM '.$table, [], [])->fetchNumeric();
+
+        if (false === $bounds) {
+            return null;
+        }
+
+        [$low, $high] = $bounds;
 
         if (null === $high) {
             return null;
         }
 
-        $low  = (int) $low;
-        $high = (int) $high;
+        $low  = DatabaseValue::toInt($low);
+        $high = DatabaseValue::toInt($high);
 
         while ($low < $high) {
             $middle = $low + (int) (($high - $low) / 2);
@@ -1486,14 +1518,20 @@ class EventLogCleanup
 
     /**
      * Tells whether the first row at or after this ID is newer than the cutoff.
+     *
+     * @param string $operation the operation whose rows are searched
+     * @param string $table     the operation's table, with its prefix
+     * @param int    $id        the ID to probe from
+     *
+     * @return bool true when that row is newer than the cutoff
      */
     private function isNewerFromId(string $operation, string $table, int $id): bool
     {
-        return (bool) $this->connection->executeQuery(
+        return DatabaseValue::toFlag($this->connection->executeQuery(
             'SELECT '.self::DATE_COLUMNS[$operation].' >= DATE_SUB(NOW(),INTERVAL :daysOld DAY) FROM '.$table.' WHERE id >= :probeId ORDER BY id LIMIT 1',
             ['daysOld' => $this->params[$operation]['daysOld'], 'probeId' => $id],
             ['daysOld' => \PDO::PARAM_INT, 'probeId' => \PDO::PARAM_INT]
-        )->fetchOne();
+        )->fetchOne());
     }
 
     /**
