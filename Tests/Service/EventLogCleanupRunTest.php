@@ -68,10 +68,10 @@ final class EventLogCleanupRunTest extends TestCase
     {
         $excluded   = ['daysOld' => 4, 'excludeEmailIds' => [3]];
         $types      = self::DAYS + ['excludeEmailIds' => ArrayParameterType::INTEGER];
-        $statsWhere = self::STATS.' AND prefix_table_email_stats.email_id NOT IN (:excludeEmailIds)'.self::KEPT;
+        $statsWhere = self::STATS.' AND (prefix_table_email_stats.email_id IS NULL OR prefix_table_email_stats.email_id NOT IN (:excludeEmailIds))'.self::KEPT;
         $connection = $this->scriptedConnection([
             ['query', 'SELECT DISTINCT prefix_table_email_stats.email_id FROM '.$statsWhere, $excluded + ['keptFamilyEmailIds' => [0]], $types + ['keptFamilyEmailIds' => ArrayParameterType::INTEGER], []],
-            ['query', 'SELECT COUNT(1) as cnt FROM '.self::TOKENS.' AND prefix_table_email_stats.email_id NOT IN (:excludeEmailIds)', $excluded, $types, '1'],
+            ['query', 'SELECT COUNT(1) as cnt FROM '.self::TOKENS.' AND (prefix_table_email_stats.email_id IS NULL OR prefix_table_email_stats.email_id NOT IN (:excludeEmailIds))', $excluded, $types, '1'],
             ['query', 'SELECT COUNT(1) as cnt FROM '.self::DEVICES.' AND prefix_table_email_stats_devices.stat_id NOT IN (SELECT id FROM prefix_table_email_stats WHERE email_id IN (:excludeEmailIds))', $excluded, $types, '2'],
             ['query', 'SELECT COUNT(1) as cnt FROM '.$statsWhere, $excluded + ['keptFamilyEmailIds' => [0]], $types + ['keptFamilyEmailIds' => ArrayParameterType::INTEGER], '3'],
         ], 1, 1, 0);

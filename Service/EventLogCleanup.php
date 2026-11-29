@@ -69,8 +69,8 @@ class EventLogCleanup
      * The condition that keeps the rows of the excluded emails, for each operation that can name an email, in the order they are added.
      */
     private const EXCLUDE_EMAIL_CONDITIONS = [
-        self::EMAIL_STATS         => ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)',
-        self::EMAIL_STATS_TOKENS  => ' AND '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds)',
+        self::EMAIL_STATS         => ' AND ('.self::PREFIX.'email_stats.email_id IS NULL OR '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds))',
+        self::EMAIL_STATS_TOKENS  => ' AND ('.self::PREFIX.'email_stats.email_id IS NULL OR '.self::PREFIX.'email_stats.email_id NOT IN (:excludeEmailIds))',
         self::EMAIL_STATS_DEVICES => ' AND '.self::PREFIX.'email_stats_devices.stat_id NOT IN (SELECT id FROM '.self::PREFIX.'email_stats WHERE email_id IN (:excludeEmailIds))',
         self::PAGE_HITS           => ' AND ('.self::PREFIX.'page_hits.email_id IS NULL OR '.self::PREFIX.'page_hits.email_id NOT IN (:excludeEmailIds))',
     ];
