@@ -29,7 +29,7 @@ jobs:
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
 
       - name: Build the ZIP
         id: build
@@ -39,8 +39,11 @@ jobs:
           mkdir -p build
           git archive --format=tar --prefix="${FOLDER}/" HEAD | tar -x -C build
           plugin_version="$(sed -n "s/^ *'version' *=> *'\([^']*\)',$/\1/p" "build/${FOLDER}/Config/config.php")"
-          version="${TAG#v}"
-          if [[ -z "${TAG}" ]]; then version="${plugin_version}"; fi
+          version="${plugin_version}"
+          if [[ -n "${TAG}" ]]; then
+            [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag ${TAG} is not vX.Y.Z"; exit 1; }
+            version="${TAG#v}"
+          fi
           [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version ${version} is not X.Y.Z"; exit 1; }
           [[ "${plugin_version}" == "${version}" ]] || { echo "::error::Config/config.php says ${plugin_version}, the tag says ${version}"; exit 1; }
           jq --indent 4 --arg version "${version}" --arg name "${DISPLAY_NAME}" '.version = $version | .extra.mautic["display-name"] = $name' "build/${FOLDER}/composer.json" > build/composer.json
