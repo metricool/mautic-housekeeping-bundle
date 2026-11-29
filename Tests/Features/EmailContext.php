@@ -336,7 +336,7 @@ final class EmailContext
     }
 
     /**
-     * Checks how many device rows the stats of the email have.
+     * Checks how many device rows the stats the scenario saved for the email have, also after the run deleted the stats.
      *
      * @param string $email the email's name
      * @param string $count the expected number of device rows
@@ -346,9 +346,12 @@ final class EmailContext
     #[Then(':email has :count device row(s)')]
     public function checkStatDeviceCount(string $email, string $count): void
     {
+        $statIds = $this->records->statIdsOf($email);
+        Assert::assertNotSame([], $statIds, 'No stat of "'.$email.'" was saved in this scenario.');
+
         Assert::assertSame((int) $count, $this->records->countOf(
-            'SELECT COUNT(*) FROM '.$this->records->table('email_stats_devices').' d JOIN '.$this->records->table('email_stats').' s ON s.id = d.stat_id WHERE s.email_id = ?',
-            [$this->records->emailId($email)],
+            'SELECT COUNT(*) FROM '.$this->records->table('email_stats_devices').' WHERE stat_id IN ('.implode(', ', array_fill(0, \count($statIds), '?')).')',
+            $statIds,
         ));
     }
 

@@ -317,6 +317,26 @@ final class ScenarioRecords
     }
 
     /**
+     * Returns the IDs of the stats the scenario saved for an email, whether or not the run deleted them.
+     *
+     * @param string $emailName the email's name
+     *
+     * @return list<int> the stat IDs
+     */
+    public function statIdsOf(string $emailName): array
+    {
+        $statIds = [];
+
+        foreach ($this->stats as $key => $stat) {
+            if (str_ends_with($key, "\n".$emailName)) {
+                $statIds[] = (int) $stat->getId();
+            }
+        }
+
+        return $statIds;
+    }
+
+    /**
      * Returns the name of a Mautic table with the test prefix.
      *
      * @param string $table the table name without prefix
