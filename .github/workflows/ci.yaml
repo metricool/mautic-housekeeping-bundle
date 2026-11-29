@@ -114,6 +114,11 @@ jobs:
           DB_PORT: ${{ job.services.database.ports['3306'] }}
         run: php bin/phpunit -c "${PLUGIN_DIR}/${{ matrix.phpunit }}"
 
+      - name: Gherkin features (Codeception)
+        env:
+          DB_PORT: ${{ job.services.database.ports['3306'] }}
+        run: php bin/codecept run -c "${PLUGIN_DIR}/codeception.yml" --no-colors
+
   checks:
     name: Static checks on Mautic ${{ needs.latest.outputs.version }}
     needs: latest
@@ -166,6 +171,12 @@ jobs:
         run: |
           php bin/console cache:warmup --env=test
           php bin/phpstan analyse -c "${PLUGIN_DIR}/phpstan.neon" --no-progress
+
+      - name: Feature steps (Codeception)
+        run: |
+          snippets="$(php bin/codecept gherkin:snippets features -c "${PLUGIN_DIR}/codeception.yml")"
+          echo "${snippets}"
+          grep --quiet 'All Gherkin steps are defined' <<< "${snippets}"
 
   mutation:
     name: Mutation tests on Mautic ${{ needs.latest.outputs.version }}
