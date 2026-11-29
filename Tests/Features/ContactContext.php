@@ -223,6 +223,43 @@ final class ContactContext
     }
 
     /**
+     * Checks how many contact event logs of this object the contact has.
+     *
+     * @param string $name   the contact's name in the scenario
+     * @param string $count  the expected number of logs
+     * @param string $object the logs' object, such as segment or import
+     *
+     * @return void
+     */
+    #[Then(':name has :count contact event log(s) of the object :object')]
+    public function checkObjectLeadEventLogCount(string $name, string $count, string $object): void
+    {
+        Assert::assertSame((int) $count, $this->records->countOf(
+            'SELECT COUNT(*) FROM '.$this->records->table('lead_event_log').' WHERE lead_id = ? AND object = ?',
+            [$this->records->contactId($name), $object],
+        ));
+    }
+
+    /**
+     * Checks how many contact event logs of this object, older than this many days, the contact has.
+     *
+     * @param string $name   the contact's name in the scenario
+     * @param string $count  the expected number of logs
+     * @param string $object the logs' object, such as segment or import
+     * @param string $days   the age in days the logs are older than
+     *
+     * @return void
+     */
+    #[Then(':name has :count contact event log(s) of the object :object older than :days days')]
+    public function checkOldObjectLeadEventLogCount(string $name, string $count, string $object, string $days): void
+    {
+        Assert::assertSame((int) $count, $this->records->countOf(
+            'SELECT COUNT(*) FROM '.$this->records->table('lead_event_log').' WHERE lead_id = ? AND object = ? AND date_added < ?',
+            [$this->records->contactId($name), $object, $this->records->fixtures()->daysAgo((int) $days)->format('Y-m-d H:i:s')],
+        ));
+    }
+
+    /**
      * Checks how many campaign event logs the contact has.
      *
      * @param string $name  the contact's name in the scenario

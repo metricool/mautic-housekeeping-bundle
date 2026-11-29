@@ -23,6 +23,10 @@ Feature: Contact event logs
     And "logs@example.com" has a contact event log of the object "segment" 10 days old
     When I run "mautic:housekeeping --lead-object=segment,import"
     Then "logs@example.com" has 2 contact event logs
+    And "logs@example.com" has 0 contact event logs of the object "segment" older than 365 days
+    And "logs@example.com" has 1 contact event log of the object "segment"
+    And "logs@example.com" has 0 contact event logs of the object "import"
+    And "logs@example.com" has 1 contact event log of the object "company"
     And the output says "2 lead_event_log"
 
   Scenario: --lead-object implies --lead and leaves the other tables alone
