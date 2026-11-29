@@ -62,6 +62,7 @@ final class EventLogCleanupCommandFlowTest extends TestCase
         yield 'an age with no value' => [['--days-old' => null], '--days-old must be a whole number of days.'];
         yield 'an empty age' => [['--days-old' => ''], '--days-old must be a whole number of days.'];
         yield 'a negative age' => [['--days-old' => '-5'], '--days-old must be a whole number of days.'];
+        yield 'a negative age given as a number' => [['--days-old' => -1], '--days-old must be a whole number of days.'];
         yield 'an age with a fraction' => [['--days-old' => '1.5'], '--days-old must be a whole number of days.'];
         yield 'the segment fields before the excluded emails' => [['--exclude-segment-emails' => 'bad!', '--exclude-emails' => 'x', '--lead-object' => ','], '--exclude-segment-emails takes filter field names made of letters, digits and underscores, separated by commas.'];
         yield 'the excluded emails warning before the lead objects' => [['--exclude-emails' => 'x', '--lead-object' => ','], "Warning: --exclude-emails contained no valid IDs and will be ignored.\n--lead-object needs at least one object name."];
@@ -73,9 +74,14 @@ final class EventLogCleanupCommandFlowTest extends TestCase
     /**
      * Reads an age of 0 days as 0, and a campaign given with no value as 0, so the campaign cleanup runs for campaign 0.
      *
+     * @dataProvider zeroAgeProvider
+     *
+     * @param int|string $daysOld the age of 0 days, as text or as a number
+     *
      * @return void
      */
-    public function testReadsAnAgeOfZeroAndACampaignWithNoValueAsZero(): void
+    #[DataProvider('zeroAgeProvider')]
+    public function testReadsAnAgeOfZeroAndACampaignWithNoValueAsZero(int|string $daysOld): void
     {
         $cleanup = $this->createMock(EventLogCleanup::class);
         $cleanup->expects($this->once())
@@ -93,7 +99,18 @@ final class EventLogCleanupCommandFlowTest extends TestCase
 
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
-        $this->assertSame(0, $tester->execute(['--days-old' => '0', '--cmp-id' => null, '--page-hits' => true]));
+        $this->assertSame(0, $tester->execute(['--days-old' => $daysOld, '--cmp-id' => null, '--page-hits' => true]));
+    }
+
+    /**
+     * Returns an age of 0 days as the console gives it and as a caller in code gives it.
+     *
+     * @return \Generator<string, array{int|string}>
+     */
+    public static function zeroAgeProvider(): \Generator
+    {
+        yield 'zero as text' => ['0'];
+        yield 'zero as a number' => [0];
     }
 
     /**

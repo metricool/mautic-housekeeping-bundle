@@ -340,18 +340,15 @@ class EventLogCleanupCommand extends Command
     private function readDaysOld(InputInterface $input, OutputInterface $output): ?int
     {
         $rawValue = $input->getOption('days-old');
+        $daysText = \is_int($rawValue) ? (string) $rawValue : $rawValue;
 
-        if (\is_int($rawValue)) {
-            return $rawValue;
-        }
-
-        if (!\is_string($rawValue) || !ctype_digit($rawValue)) {
+        if (!\is_string($daysText) || !ctype_digit($daysText)) {
             $output->writeln('<error>--days-old must be a whole number of days.</error>');
 
             return null;
         }
 
-        return (int) $rawValue;
+        return (int) $daysText;
     }
 
     /**
