@@ -57,6 +57,12 @@ final class EventLogCleanupCommandFlowTest extends TestCase
         yield 'the unlink before the slice' => [['--batch-size' => '5', '--unlink-segments' => true, '--ip-slice' => 'bad'], '--unlink-segments needs --email-stats.'];
         yield 'the slice before the segment fields' => [['--batch-size' => '5', '--ip-slice' => 'bad', '--exclude-segment-emails' => 'bad!'], '--ip-slice must be N/M, two whole numbers with N from 1 to M and M from 1 to 1000, for example 5/31.'];
         yield 'a slice without its cleanup' => [['--batch-size' => '5', '--ip-slice' => '1/2', '--exclude-segment-emails' => 'bad!'], '--ip-slice needs --ip-addresses.'];
+        yield 'the segment fields before the age' => [['--exclude-segment-emails' => 'bad!', '--days-old' => 'x'], '--exclude-segment-emails takes filter field names made of letters, digits and underscores, separated by commas.'];
+        yield 'the age before the excluded emails' => [['--days-old' => 'x', '--exclude-emails' => 'x', '--lead-object' => ','], '--days-old must be a whole number of days.'];
+        yield 'an age with no value' => [['--days-old' => null], '--days-old must be a whole number of days.'];
+        yield 'an empty age' => [['--days-old' => ''], '--days-old must be a whole number of days.'];
+        yield 'a negative age' => [['--days-old' => '-5'], '--days-old must be a whole number of days.'];
+        yield 'an age with a fraction' => [['--days-old' => '1.5'], '--days-old must be a whole number of days.'];
         yield 'the segment fields before the excluded emails' => [['--exclude-segment-emails' => 'bad!', '--exclude-emails' => 'x', '--lead-object' => ','], '--exclude-segment-emails takes filter field names made of letters, digits and underscores, separated by commas.'];
         yield 'the excluded emails warning before the lead objects' => [['--exclude-emails' => 'x', '--lead-object' => ','], "Warning: --exclude-emails contained no valid IDs and will be ignored.\n--lead-object needs at least one object name."];
         yield 'the tokens with a campaign' => [['--email-stats-tokens' => true, '--cmp-id' => '5'], self::COMBINATION];
@@ -65,11 +71,11 @@ final class EventLogCleanupCommandFlowTest extends TestCase
     }
 
     /**
-     * Reads an age and a campaign given with no value as 0, so the campaign cleanup runs for campaign 0.
+     * Reads an age of 0 days as 0, and a campaign given with no value as 0, so the campaign cleanup runs for campaign 0.
      *
      * @return void
      */
-    public function testReadsAnAgeAndACampaignWithNoValueAsZero(): void
+    public function testReadsAnAgeOfZeroAndACampaignWithNoValueAsZero(): void
     {
         $cleanup = $this->createMock(EventLogCleanup::class);
         $cleanup->expects($this->once())
@@ -87,7 +93,7 @@ final class EventLogCleanupCommandFlowTest extends TestCase
 
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
-        $this->assertSame(0, $tester->execute(['--days-old' => null, '--cmp-id' => null, '--page-hits' => true]));
+        $this->assertSame(0, $tester->execute(['--days-old' => '0', '--cmp-id' => null, '--page-hits' => true]));
     }
 
     /**

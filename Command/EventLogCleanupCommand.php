@@ -205,7 +205,12 @@ class EventLogCleanupCommand extends Command
             return null;
         }
 
-        $daysOld        = (int) $input->getOption('days-old');
+        $daysOld = $this->readDaysOld($input, $output);
+
+        if (null === $daysOld) {
+            return null;
+        }
+
         $dryRun         = $input->getOption('dry-run');
         $campaignId     = $this->readCampaignId($input);
         $excludeEmails  = $this->parseExcludeEmailIds($input, $output);
@@ -322,6 +327,31 @@ class EventLogCleanupCommand extends Command
         }
 
         return $fields;
+    }
+
+    /**
+     * Reads --days-old, and prints the error when it is not a whole number of days.
+     *
+     * @param InputInterface  $input  the command input
+     * @param OutputInterface $output prints the error
+     *
+     * @return int|null the age in days, or null when it is wrong
+     */
+    private function readDaysOld(InputInterface $input, OutputInterface $output): ?int
+    {
+        $rawValue = $input->getOption('days-old');
+
+        if (\is_int($rawValue)) {
+            return $rawValue;
+        }
+
+        if (!\is_string($rawValue) || !ctype_digit($rawValue)) {
+            $output->writeln('<error>--days-old must be a whole number of days.</error>');
+
+            return null;
+        }
+
+        return (int) $rawValue;
     }
 
     /**
