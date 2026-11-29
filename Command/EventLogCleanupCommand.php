@@ -518,7 +518,7 @@ class EventLogCleanupCommand extends Command
                 return false;
             }
 
-            $output->writeln('<info>'.$message.'<info>');
+            $output->writeln('<info>'.$message.'</info>');
         }
 
         return true;
@@ -537,7 +537,7 @@ class EventLogCleanupCommand extends Command
         if ($options->optimizeTables && !$options->dryRun) {
             try {
                 $message = $this->eventLogCleanup->optimizeTables($output);
-                $output->writeln('<info>'.$message.'<info>');
+                $output->writeln('<info>'.$message.'</info>');
             } catch (\Throwable $e) {
                 $output->writeln(sprintf('<error>Table optimization failed: %s</error>', $e->getMessage()));
 

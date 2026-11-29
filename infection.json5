@@ -1,0 +1,29 @@
+{
+    "$schema": "https://raw.githubusercontent.com/infection/infection/master/resources/schema.json",
+    "source": {
+        "directories": [
+            "Command",
+            "DTO",
+            "DependencyInjection",
+            "EventListener",
+            "Integration",
+            "Service"
+        ]
+    },
+    "bootstrap": "Tests/infection-bootstrap.php",
+    "phpUnit": {
+        "configDir": ".",
+        "customPath": "../../bin/phpunit"
+    },
+    "tmpDir": "../../var/cache/infection-housekeeping",
+    "timeout": 60,
+    "logs": {
+        "text": "../../var/logs/infection-housekeeping.log",
+        "summary": "../../var/logs/infection-housekeeping-summary.log"
+    },
+    "mutators": {
+        "@default": true
+    },
+    "minMsi": 98,
+    "minCoveredMsi": 98
+}

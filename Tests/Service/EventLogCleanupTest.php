@@ -1043,6 +1043,15 @@ final class EventLogCleanupTest extends TestCase
             'Cannot archive prefix_table_page_hits, because a delete there cascades from prefix_table_hit_notes to further tables.',
         ];
 
+        yield 'a cascade child whose own child is set to NULL' => [
+            [
+                $range,
+                [self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, [['child_table' => 'prefix_table_hit_notes', 'child_column' => 'hit_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1']]],
+                [self::KEYS_SQL, ['table' => 'prefix_table_hit_notes'], $keysTypes, [['child_table' => 'prefix_table_note_tags', 'child_column' => 'note_id', 'referenced_column' => 'id', 'delete_rule' => 'SET NULL', 'same_schema' => '1']]],
+            ],
+            'Cannot archive prefix_table_hit_notes, because a delete there changes prefix_table_note_tags through SET NULL.',
+        ];
+
         yield 'a cascade through a key on another column' => [
             [
                 $range,
