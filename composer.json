@@ -1,6 +1,6 @@
 {
     "name": "metricool/mautic-housekeeping-bundle",
-    "description": "A Mautic plugin that helps you to keep your database in a good shape",
+    "description": "Deletes old rows from Mautic's largest tables, so the database stays small",
     "type": "mautic-plugin",
     "license": "GPL-3.0-or-later",
     "homepage": "https://github.com/metricool/mautic-housekeeping-bundle",
@@ -21,9 +21,9 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "require": {
-        "php": "^8.1",
+        "php": ">=8.1 <8.5",
         "ext-pdo": "*",
-        "mautic/core-lib": "^5.0|^6.0|^7.0"
+        "mautic/core-lib": "^5.2 || ^7.2"
     },
     "extra": {
         "install-directory-name": "HousekeepingBundle"

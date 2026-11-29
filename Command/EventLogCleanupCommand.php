@@ -14,7 +14,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 #[AsCommand(
     name: 'mautic:housekeeping',
-    description: 'Database Cleanup Command to delete lead_event_log table entries, campaign_lead_event_log table entries, email_stats table entries where the referenced email entry is currently not published and email_stats_devices table entries.',
+    description: 'Deletes old rows from Mautic\'s largest tables, so the database stays small.',
 )]
 class EventLogCleanupCommand extends Command
 {
