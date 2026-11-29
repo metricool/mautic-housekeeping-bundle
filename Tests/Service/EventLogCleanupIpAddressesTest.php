@@ -677,6 +677,51 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     }
 
     /**
+     * Rolls the batch back with the archive check's message when only one of its counts is wrong: the copy differs from the batch, or the delete from the copy.
+     *
+     * @dataProvider oneWrongArchiveCountProvider
+     *
+     * @param int    $copiedRows  the rows the copy to the archive table reports
+     * @param int    $deletedRows the rows the delete reports
+     * @param string $message     the error the run stops with
+     *
+     * @return void
+     */
+    #[DataProvider('oneWrongArchiveCountProvider')]
+    public function testRollsBackWhenOnlyOneArchiveCountIsWrong(int $copiedRows, int $deletedRows, string $message): void
+    {
+        $connection = $this->createIpConnection([
+            ...self::archivePrepared(),
+            ...self::usersFound(),
+            self::select(0, 10000, ['10']),
+            ...self::waitsLimited(),
+            self::READ_COMMITTED,
+            self::batch(self::LOCK_SQL, [10], ['10']),
+            self::batch(self::CHECK_SQL, [10], ['10']),
+            ...self::relist(),
+            self::batch(self::COPY_SQL, [10], $copiedRows),
+            self::batch(self::DELETE_SQL, [10], $deletedRows),
+            self::WAITS_RESTORED,
+        ], 1, 0, 1);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/\A'.preg_quote($message, '/').'\z/');
+
+        $this->runIpCleanup($connection, 2, null, true);
+    }
+
+    /**
+     * Returns archive and delete counts of a one-row batch where exactly one check fails, each with the error the run stops with.
+     *
+     * @return \Generator<string, array{int, int, string}>
+     */
+    public static function oneWrongArchiveCountProvider(): \Generator
+    {
+        yield 'the copy and the delete both short of the batch' => [0, 0, 'Archive check failed on prefix_table_ip_addresses: 0 rows copied, 0 written, 1 expected. The batch was rolled back.'];
+        yield 'the copy right and the delete short' => [1, 0, 'Archive check failed on prefix_table_ip_addresses: 1 rows copied, 0 written, 1 expected. The batch was rolled back.'];
+    }
+
+    /**
      * Counts each scan window with its own query, with no transaction.
      *
      * @return void
