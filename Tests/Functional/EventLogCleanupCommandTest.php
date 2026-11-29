@@ -860,8 +860,13 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
 
         $this->em->clear();
 
-        $this->assertNotNull($this->em->getRepository(EmailStat::class)->find($excludedStat->getId())?->getTokens());
-        $this->assertNull($this->em->getRepository(EmailStat::class)->find($noEmailStat->getId())?->getTokens());
+        $keptStat    = $this->em->getRepository(EmailStat::class)->find($excludedStat->getId());
+        $clearedStat = $this->em->getRepository(EmailStat::class)->find($noEmailStat->getId());
+
+        $this->assertInstanceOf(EmailStat::class, $keptStat);
+        $this->assertInstanceOf(EmailStat::class, $clearedStat);
+        $this->assertNotNull($keptStat->getTokens());
+        $this->assertNull($clearedStat->getTokens());
     }
 
     /**
