@@ -40,6 +40,31 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
     }
 
     /**
+     * Passes the last slice of the most slices --ip-slice allows, 1000 of 1000.
+     *
+     * @return void
+     */
+    public function testPassesTheLastSliceOfTheMostSlices(): void
+    {
+        $eventLogCleanup = $this->createMock(EventLogCleanup::class);
+        $eventLogCleanup->expects($this->once())
+            ->method('setIpSlice')
+            ->with(1000, 1000);
+        $eventLogCleanup->expects($this->once())
+            ->method('deleteEventLogEntries')
+            ->willReturn('done');
+
+        $commandTester = new CommandTester(new EventLogCleanupCommand($eventLogCleanup));
+        $commandTester->execute([
+            '--ip-addresses' => true,
+            '--ip-slice'     => '1000/1000',
+            '--batch-size'   => '1000',
+        ]);
+
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
      * Checks every ID when no slice is given.
      *
      * @return void
