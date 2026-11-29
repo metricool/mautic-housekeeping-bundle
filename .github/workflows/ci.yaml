@@ -21,6 +21,8 @@ env:
   DB_NAME: mautictest
   PHPCS_VERSION: 4.0.4
   PHPCS_SHA256: 4b010cd21d8bc8a17e2504792e3c77ef8259126f24caf7eafe7eddef1fa871e9
+  INFECTION_VERSION: 0.35.12
+  INFECTION_SHA256: b7e9a28e23daf8178c80bb768bc3fd12047e92ef16ea5724af432314a4c01964
 
 jobs:
   latest:
@@ -164,3 +166,49 @@ jobs:
         run: |
           php bin/console cache:warmup --env=test
           php bin/phpstan analyse -c "${PLUGIN_DIR}/phpstan.neon" --no-progress
+
+  mutation:
+    name: Mutation tests on Mautic ${{ needs.latest.outputs.version }}
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      database:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: mautictest
+        ports:
+          - 3306
+        options: >-
+          --tmpfs=/var/lib/mysql
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out Mautic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mautic/mautic
+          ref: ${{ needs.latest.outputs.version }}
+          persist-credentials: false
+
+      - name: Check out the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: ${{ env.PLUGIN_DIR }}
+          persist-credentials: false
+
+      - name: Set up Mautic
+        uses: ./plugins/HousekeepingBundle/.github/actions/setup-mautic
+        with:
+          coverage: pcov
+
+      - name: Infection
+        env:
+          DB_PORT: ${{ job.services.database.ports['3306'] }}
+        run: |
+          curl -fsSL -o "${RUNNER_TEMP}/infection.phar" "https://github.com/infection/infection/releases/download/${INFECTION_VERSION}/infection.phar"
+          echo "${INFECTION_SHA256}  ${RUNNER_TEMP}/infection.phar" | sha256sum --check --strict
+          cd "${PLUGIN_DIR}" && php "${RUNNER_TEMP}/infection.phar" --threads=1 --no-progress --with-uncovered --initial-tests-php-options='-d pcov.enabled=1 -d pcov.directory=.'
