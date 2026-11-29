@@ -41,7 +41,7 @@ By default, entries older than 365 days are deleted from the CampaignLeadEventLo
 
 ### Parameter
 ```
--d  | --days-old                | Specifies the minimum age of the entries to be deleted. Default: 365 days
+-d  | --days-old                | Specifies the minimum age of the entries to be deleted, as a whole number of days. Default: 365 days
 -r  | --dry-run                 | Execute as dry run. No entries will be deleted
     | --batch-size              | Process this many rows at a time, each batch committed on its own, instead of one large transaction. Off by default.
     | --max-rows                | Stop the run once it has deleted or changed this many rows in all. Needs --batch-size. Rows removed through a foreign key cascade are not counted, and neither are the segment links that --unlink-segments removes. Off by default.
@@ -54,7 +54,7 @@ By default, entries older than 365 days are deleted from the CampaignLeadEventLo
 -l  | --lead                    | Only entries from the lead_event_log table will be deleted.
     | --lead-object             | Only these objects from lead_event_log will be deleted, the rest are kept. Accepts comma-separated list (e.g., segment,import). Implies --lead.
 -p  | --page-hits               | Only entries from the page_hits table will be deleted.
-    | --exclude-emails          | Exclude specific email IDs from event log cleanup. Accepts comma-separated list of email IDs (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits.
+    | --exclude-emails          | Exclude specific email IDs from event log cleanup. Accepts comma-separated list of email IDs (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits. The rows of no email are still cleaned.
     | --exclude-segment-emails  | Also exclude every email that a segment filter names, read from all segments when the run starts. Add more filter fields whose values are email IDs, comma-separated (e.g., --exclude-segment-emails=plugin_email_clicked). Works with --email-stats, --email-stats-tokens and --page-hits. Off by default.
     | --unlink-segments         | With --email-stats, remove the segments of each email whose rows are deleted, so it cannot be sent again to the same contacts. Needs --batch-size. Off by default.
     | --anonymous-contacts      | Delete the contacts that were never identified and never active, added more than --days-old days ago. Needs --batch-size. Not part of the default cleanup.
@@ -189,11 +189,11 @@ A run without `--ip-slice` checks the whole table in one go. If it stops, run it
 `--dry-run` counts what a run would delete, in the same small steps and outside any transaction. It reads as much as a real run, so try it on one slice first.
 
 ## Code checks
-The code passes PHPStan at its highest level (`phpstan.neon`) and Mautic's PHP-CS-Fixer rules (`.php-cs-fixer.php`), with one difference: `@return` tags that repeat the native type stay. Every function limits the complexity (`phpcs.xml.dist`, PHP_CodeSniffer). The tests (`phpunit.xml.dist`) are measured with mutation testing (`infection.json5`, Infection).
+The code passes PHPStan at its highest level (`phpstan.neon`) and Mautic's PHP-CS-Fixer rules (`.php-cs-fixer.php`), with one difference: `@return` tags that repeat the native type stay. Every function limits the complexity (`phpcs.xml.dist`, PHP_CodeSniffer). The tests (`phpunit.xml.dist`) are measured with mutation testing (`infection.json5`, Infection). The behaviour of each option is written as Gherkin features in `features/`, which Codeception runs (`codeception.yml`).
 
-The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
+The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The features run on both with `codeception.yml`. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
 
-GitHub Actions (`.github/workflows/ci.yaml`) run the tests on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`.
+GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`.
 
 ## Credits
 Based on [Housekeeping by Leuchtfeuer](https://github.com/Leuchtfeuer/mautic-housekeeping-bundle), modified since 5 November 2026.

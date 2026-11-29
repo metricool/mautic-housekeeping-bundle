@@ -806,6 +806,70 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Deletes the old stats of no email when --exclude-emails keeps the stats of a listed email.
+     *
+     * @return void
+     */
+    public function testExcludeEmailsStillDeletesStatsOfNoEmail(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $contact = $this->fixtureHelper->createContact('exclude-no-email@test.com');
+        $oldDate = $this->fixtureHelper->daysAgo(400);
+
+        $excludedEmail = $this->fixtureHelper->createEmail('Excluded Email Beside No Email', false);
+
+        $this->fixtureHelper->createEmailStat($contact, $excludedEmail, $oldDate);
+        $this->fixtureHelper->createEmailStat($contact, null, $oldDate);
+
+        $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'       => 30,
+            '--email-stats'    => true,
+            '--exclude-emails' => (string) $excludedEmail->getId(),
+        ]);
+
+        $this->em->clear();
+
+        $stats = $this->em->getRepository(EmailStat::class)->findBy(['lead' => $contact->getId()]);
+        $this->assertCount(1, $stats);
+        $this->assertEquals($excludedEmail->getId(), self::emailIdOf($stats[0]));
+    }
+
+    /**
+     * Sets the old tokens of a stat of no email to NULL when --exclude-emails keeps the tokens of a listed email.
+     *
+     * @return void
+     */
+    public function testExcludeEmailsStillClearsTokensOfNoEmail(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $contact = $this->fixtureHelper->createContact('exclude-no-email-tokens@test.com');
+        $oldDate = $this->fixtureHelper->daysAgo(400);
+
+        $excludedEmail = $this->fixtureHelper->createEmail('Excluded Tokens Beside No Email', true);
+
+        $excludedStat = $this->fixtureHelper->createEmailStat($contact, $excludedEmail, $oldDate, ['token1' => 'value1']);
+        $noEmailStat  = $this->fixtureHelper->createEmailStat($contact, null, $oldDate, ['token2' => 'value2']);
+
+        $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'           => 30,
+            '--email-stats-tokens' => true,
+            '--exclude-emails'     => (string) $excludedEmail->getId(),
+        ]);
+
+        $this->em->clear();
+
+        $keptStat    = $this->em->getRepository(EmailStat::class)->find($excludedStat->getId());
+        $clearedStat = $this->em->getRepository(EmailStat::class)->find($noEmailStat->getId());
+
+        $this->assertInstanceOf(EmailStat::class, $keptStat);
+        $this->assertInstanceOf(EmailStat::class, $clearedStat);
+        $this->assertNotNull($keptStat->getTokens());
+        $this->assertNull($clearedStat->getTokens());
+    }
+
+    /**
      * Keeps the stats and device rows of an email given in --exclude-emails and deletes the others.
      *
      * @return void

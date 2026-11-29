@@ -1,0 +1,20 @@
+namespace: MauticPlugin\HousekeepingBundle\Tests\Features
+paths:
+    tests: features
+    output: ../../var/codeception/housekeeping
+    support: ../../var/codeception/housekeeping/support
+    data: features
+    envs: features
+settings:
+    colors: false
+suites:
+    features:
+        path: .
+        actor: ~
+        gherkin:
+            contexts:
+                default:
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\ContactContext
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\EmailContext
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\IpAddressContext
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\CommandContext
