@@ -14,9 +14,8 @@ This plugin provides a Mautic Housekeeping Command for database cleanup purposes
 This plugin can be installed through composer, as `metricool/mautic-housekeeping-bundle`. It goes into `plugins/HousekeepingBundle`.
 ### Manual Installation
 Alternatively, it can be installed manually, following the usual steps:
-- Download the plugin
-- Unzip to the Mautic `plugins` directory
-- Rename folder to `HousekeepingBundle`
+- Download `mautic-housekeeping-bundle-<version>.zip` from the release on GitHub
+- Unzip it into the Mautic `plugins` directory, which gives `plugins/HousekeepingBundle`
 - In the Mautic backend, go to the `Plugins` page as an administrator
 - Click on the `Install/Upgrade Plugins` button to install the Plugin.
   OR
@@ -194,6 +193,8 @@ The code passes PHPStan at its highest level (`phpstan.neon`) and Mautic's PHP-C
 The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The features run on both with `codeception.yml`. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
 
 GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`.
+
+`.github/workflows/release.yaml` builds `mautic-housekeeping-bundle-<version>.zip` from each published release, with the plugin in a `HousekeepingBundle` folder, and attaches it to the release. It stops when the tag does not match the version in `Config/config.php`. On a pull request it only builds the ZIP.
 
 ## Credits
 Based on [Housekeeping by Leuchtfeuer](https://github.com/Leuchtfeuer/mautic-housekeeping-bundle), modified since 5 November 2026.
