@@ -22,6 +22,8 @@ Alternatively, it can be installed manually, following the usual steps:
 - If you have shell access, execute `php bin\console cache:clear` and `php bin\console mautic:plugins:reload` to install the plugins.
 ### Turn it on
 After either way of installing, open "Mautic Housekeeping" on the `Plugins` page, set `Is Enabled?` to `Yes` and save. Until then the command stops with "not enabled" and `housekeeping_skip_email_stats_tokens` does nothing.
+
+The plugin's row in `plugin_integration_settings` is named `Housekeeping`, as the `Plugins` page names it. An update from 1.0.0 keeps one row with that name, published if any old row was, and deletes the others, such as a row named `housekeeping`.
 ### Moving from Housekeeping by Leuchtfeuer
 The old plugin's switch does not carry over. After the move:
 - Remove `plugins/LeuchtfeuerHousekeepingBundle`, install this plugin and turn it on again.

@@ -2,11 +2,11 @@
 
 namespace MauticPlugin\HousekeepingBundle;
 
-use Mautic\PluginBundle\Bundle\PluginBundleBase;
+use Mautic\IntegrationsBundle\Bundle\AbstractPluginBundle;
 
 /**
- * Registers the Mautic Housekeeping plugin.
+ * Registers the Mautic Housekeeping plugin, on the base class through which Mautic 5.2 runs the plugin's migrations.
  */
-class HousekeepingBundle extends PluginBundleBase
+class HousekeepingBundle extends AbstractPluginBundle
 {
 }
