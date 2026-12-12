@@ -19,8 +19,20 @@ final class HousekeepingIntegrationTest extends TestCase
     {
         $integration = new HousekeepingIntegration();
 
-        $this->assertSame('housekeeping', $integration->getName());
+        $this->assertSame('Housekeeping', $integration->getName());
         $this->assertSame('Mautic Housekeeping', $integration->getDisplayName());
+    }
+
+    /**
+     * The integration's name is the one Mautic's plugin scanner gives its row, the class name without "Integration".
+     *
+     * @return void
+     */
+    public function testNameMatchesTheNameThePluginScannerGivesTheRow(): void
+    {
+        $className = (new \ReflectionClass(HousekeepingIntegration::class))->getShortName();
+
+        $this->assertSame(substr($className, 0, -strlen('Integration')), (new HousekeepingIntegration())->getName());
     }
 
     /**
