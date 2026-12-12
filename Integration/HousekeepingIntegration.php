@@ -12,7 +12,7 @@ class HousekeepingIntegration extends BasicIntegration implements BasicInterface
 {
     use ConfigurationTrait;
 
-    public const INTEGRATION_NAME = 'housekeeping';
+    public const INTEGRATION_NAME = 'Housekeeping';
     public const DISPLAY_NAME     = 'Mautic Housekeeping';
 
     /**

@@ -27,7 +27,7 @@ final class ConfigIntegrationEntityTest extends TestCase
         $integrationsHelper = $this->createMock(IntegrationsHelper::class);
         $integrationsHelper->expects($this->once())
             ->method('getIntegration')
-            ->with('housekeeping')
+            ->with('Housekeeping')
             ->willReturn($integration);
 
         $this->assertSame($settings, (new Config($integrationsHelper))->getIntegrationEntity());
@@ -40,7 +40,7 @@ final class ConfigIntegrationEntityTest extends TestCase
      */
     public function testPassesOnTheErrorWhenTheIntegrationIsNotRegistered(): void
     {
-        $notFoundException = new IntegrationNotFoundException('housekeeping either doesn\'t exist or has not been tagged with mautic.basic_integration');
+        $notFoundException = new IntegrationNotFoundException('Housekeeping either doesn\'t exist or has not been tagged with mautic.basic_integration');
 
         $integrationsHelper = $this->createMock(IntegrationsHelper::class);
         $integrationsHelper->method('getIntegration')

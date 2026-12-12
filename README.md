@@ -6,8 +6,8 @@ Mautic Housekeeping deletes old rows from Mautic's largest tables, so the databa
 This plugin provides a Mautic Housekeeping Command for database cleanup purposes.
 
 ## Requirements / Version Support
-- Mautic 5.2 or 7.2
-- PHP 8.1 to 8.3 on Mautic 5.2, PHP 8.2 to 8.4 on Mautic 7.2
+- Mautic 5.2, 7.2 or 7.3
+- PHP 8.1 to 8.3 on Mautic 5.2, PHP 8.2 to 8.4 on Mautic 7.2, PHP 8.3 on Mautic 7.3
 
 ## Installation
 ### Composer
@@ -22,6 +22,8 @@ Alternatively, it can be installed manually, following the usual steps:
 - If you have shell access, execute `php bin\console cache:clear` and `php bin\console mautic:plugins:reload` to install the plugins.
 ### Turn it on
 After either way of installing, open "Mautic Housekeeping" on the `Plugins` page, set `Is Enabled?` to `Yes` and save. Until then the command stops with "not enabled" and `housekeeping_skip_email_stats_tokens` does nothing.
+
+The plugin's row in `plugin_integration_settings` is named `Housekeeping`, as the `Plugins` page names it. An update from 1.0.0 keeps one row with that name, published if any old row was, and deletes the others, such as a row named `housekeeping`.
 ### Moving from Housekeeping by Leuchtfeuer
 The old plugin's switch does not carry over. After the move:
 - Remove `plugins/LeuchtfeuerHousekeepingBundle`, install this plugin and turn it on again.
@@ -190,9 +192,9 @@ A run without `--ip-slice` checks the whole table in one go. If it stops, run it
 ## Code checks
 The code passes PHPStan at its highest level (`phpstan.neon`) and Mautic's PHP-CS-Fixer rules (`.php-cs-fixer.php`), with one difference: `@return` tags that repeat the native type stay. Every function limits the complexity (`phpcs.xml.dist`, PHP_CodeSniffer). The tests (`phpunit.xml.dist`) are measured with mutation testing (`infection.json5`, Infection). The behaviour of each option is written as Gherkin features in `features/`, which Codeception runs (`codeception.yml`).
 
-The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The features run on both with `codeception.yml`. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
+The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 and 7.3 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The features run on both with `codeception.yml`. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
 
-GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`.
+GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 and 7.3.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`.
 
 `.github/workflows/release.yaml` builds `mautic-housekeeping-bundle-<version>.zip` from each published release, with the plugin in a `HousekeepingBundle` folder, and attaches it to the release. It stops when the tag does not match the version in `Config/config.php`. On a pull request it only builds the ZIP.
 
