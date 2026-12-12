@@ -64,6 +64,10 @@ jobs:
             php: '8.3'
             database: mysql:8.4
             phpunit: phpunit.xml.dist
+          - mautic: '7.3.0'
+            php: '8.3'
+            database: mysql:8.4
+            phpunit: phpunit.xml.dist
           - mautic: ${{ needs.latest.outputs.version }}
             php: '8.2'
             database: mysql:8.4
