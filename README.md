@@ -144,7 +144,7 @@ To put contacts back, copy them first, then their rows. `housekeeping_archive_le
 INSERT INTO leads (<all columns except generated_email_domain>) SELECT <same columns> FROM housekeeping_archive_leads WHERE ...;
 INSERT INTO lead_lists_leads SELECT * FROM housekeeping_archive_lead_lists_leads WHERE lead_id IN (...);
 ```
-Do the same for each other `housekeeping_archive_` table the run filled, for example `lead_event_log` and `lead_ips_xref`.
+Do the same for each other `housekeeping_archive_` table the run filled, for example `lead_event_log` and `lead_ips_xref`. `campaign_leads` has generated columns too, `generated_date_added_hour`, `_day`, `_week`, `_month` and `_year`, so leave them out of its column list in the same way.
 
 ```
 bin/console mautic:housekeeping --anonymous-contacts --days-old=180 --batch-size=500 --max-rows=100000 --archive
