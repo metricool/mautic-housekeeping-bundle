@@ -12,6 +12,7 @@ use Mautic\PageBundle\Entity\Hit;
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class BatchedCleanupCommandTest extends MauticMysqlTestCase
 {
@@ -184,6 +185,53 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
         $this->assertSame(0, $commandTester->getStatusCode());
 
         $this->dropArchiveTables();
+    }
+
+    /**
+     * Optimizes email_stats_devices too when only the cascade of the email_stats delete removed its rows, in batches with or without the archive and in one delete.
+     *
+     * @dataProvider cascadeRunProvider
+     *
+     * @param array<string, mixed> $options the options of the run besides the cleanup and the optimization
+     *
+     * @return void
+     */
+    #[DataProvider('cascadeRunProvider')]
+    public function testOptimizesTheTableOnlyTheCascadeChanged(array $options): void
+    {
+        $this->fixtureHelper->enablePlugin();
+        $this->dropArchiveTables();
+
+        $contact      = $this->fixtureHelper->createContact('batched-cascade@test.com');
+        $closedEmail  = $this->fixtureHelper->createEmail('Batched Cascade Closed Email', false);
+        $closedStat   = $this->fixtureHelper->createEmailStat($contact, $closedEmail, $this->fixtureHelper->daysAgo(400));
+        $recentDevice = $this->fixtureHelper->createEmailStatDevice($closedStat, $this->fixtureHelper->daysAgo(10));
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'        => 30,
+            '--email-stats'     => true,
+            '--optimize-tables' => true,
+        ] + $options);
+
+        $this->em->clear();
+
+        $this->assertNull($this->em->getRepository(StatDevice::class)->find($recentDevice->getId()));
+        $this->assertStringContainsString('Optimized the 2 tables the run changed: '.MAUTIC_TABLE_PREFIX.'email_stats, '.MAUTIC_TABLE_PREFIX.'email_stats_devices.', $commandTester->getDisplay());
+        $this->assertSame(0, $commandTester->getStatusCode());
+
+        $this->dropArchiveTables();
+    }
+
+    /**
+     * Returns the ways a run deletes: in batches with the archive, in batches without it, and in one delete.
+     *
+     * @return \Generator<string, array{array<string, mixed>}>
+     */
+    public static function cascadeRunProvider(): \Generator
+    {
+        yield 'batches with the archive' => [['--batch-size' => 1, '--archive' => true]];
+        yield 'batches' => [['--batch-size' => 1]];
+        yield 'one delete' => [[]];
     }
 
     /**

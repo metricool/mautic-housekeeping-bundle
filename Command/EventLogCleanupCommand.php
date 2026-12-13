@@ -68,7 +68,7 @@ class EventLogCleanupCommand extends Command
                     new InputOption('ip-addresses', null, InputOption::VALUE_NONE, 'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a '.EventLogCleanup::ARCHIVE_PREFIX.'<table> table points at it. Any other table with the same column stops the run. The newest '.EventLogCleanup::IP_KEEP_NEWEST.' IDs are never touched. Needs --batch-size. --days-old has no effect on it.'),
                     new InputOption('anonymous-contacts', null, InputOption::VALUE_NONE, 'Delete the contacts that were never identified and never active, added more than --days-old days ago, with every unique identifier field empty, email included, and no row in a table whose foreign key to leads does not cascade, such as a page hit, a send or a form submission. The rows that a cascade removes with them go too, and --archive keeps a copy of those and of the contacts. Each batch runs at READ COMMITTED. Needs --batch-size.'),
                     new InputOption('ip-slice', null, InputOption::VALUE_REQUIRED, 'With --ip-addresses, check only slice N of M, for example 5/31. The IDs are cut into blocks of '.EventLogCleanup::IP_SLICE_BLOCK.', and slice N takes block N and every Mth block after it. Off by default, so every ID is checked.'),
-                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'After the cleanup, optimize the tables it changed, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.'),
+                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.'),
                 ]
             )
             ->setHelp(
@@ -504,7 +504,7 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
-     * Passes the lead objects, the ip_addresses slice and the segment unlink on to the cleanup.
+     * Passes the lead objects, the ip_addresses slice, the segment unlink and, for a run that optimizes, the cascade counting on to the cleanup.
      *
      * @param CleanupOptions $options the options of the run
      *
@@ -522,6 +522,7 @@ class EventLogCleanupCommand extends Command
         }
 
         $this->eventLogCleanup->setUnlinkSegments($options->unlinkSegments);
+        $this->eventLogCleanup->setCascadeCounting($options->optimizeTables && !$options->dryRun);
     }
 
     /**

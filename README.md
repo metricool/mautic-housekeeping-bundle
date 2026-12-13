@@ -47,7 +47,7 @@ Name at least one cleanup option from the list below. A run with none stops with
     | --batch-size              | Process this many rows at a time, each batch committed on its own, instead of one large transaction. Off by default.
     | --max-rows                | Stop the run once it has deleted or changed this many rows in all. Needs --batch-size. Rows removed through a foreign key cascade are not counted, and neither are the segment links that --unlink-segments removes. Off by default.
     | --archive                 | Copy every row the run deletes or changes, and the rows a foreign key cascade removes with them, to a housekeeping_archive_<table> table in the same transaction. Needs --batch-size. Off by default.
--o  | --optimize-tables         | After the cleanup, runs OPTIMIZE TABLE on the tables it changed, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.
+-o  | --optimize-tables         | After the cleanup, runs OPTIMIZE TABLE on the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.
 -i  | --cmp-id                  | Delete only data for a specific campaign ID from campaign_lead_event_log
 -c  | --campaign-lead           | Only entries from the campaign_lead_event_log table will be deleted
 -m  | --email-stats             | Only entries from the email_stats table where the referenced email entry is currently not published and from the email_stats_devices table will be deleted.

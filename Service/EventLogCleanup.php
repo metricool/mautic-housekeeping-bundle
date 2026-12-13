@@ -16,7 +16,8 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * @phpstan-type ArchiveChild array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}
  * @phpstan-type ArchivePlan array{copy: string, children: list<ArchiveChild>}
- * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null}
+ * @phpstan-type CascadeChild array{table: string, column: string}
+ * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, cascades: list<CascadeChild>}
  * @phpstan-type AddressUsers array{keys: list<string>, columns: list<string>, users: list<string>}
  * @phpstan-type IpStatements array{table: string, lock: string, check: string, copy: string|null, delete: string}
  * @phpstan-type IpScan array{select: string, count: string, batchSize: int, statements: IpStatements, found: AddressUsers}
@@ -236,6 +237,15 @@ class EventLogCleanup
     private array $changedTables = [];
 
     /**
+     * The tables, without the prefix, whose rows a foreign key cascade of this run's deletes removed, as counted or copied by each batch.
+     *
+     * @var list<string>
+     */
+    private array $cascadedTables = [];
+
+    private bool $isCascadeCounted = false;
+
+    /**
      * The rows that point at rows the cascade of the anonymous contacts cleanup would remove, for each table without the prefix, counted on a dry run.
      *
      * @var array<string, int>
@@ -314,6 +324,19 @@ class EventLogCleanup
     public function setUnlinkSegments(bool $unlinkSegments): void
     {
         $this->unlinkSegments = $unlinkSegments;
+    }
+
+    /**
+     * Makes each delete count, before it runs, the rows its foreign key cascade removes from each child table, so changedTables() lists those tables.
+     * With the archive on the copies already count them, and without it each batch sends one count per child table.
+     *
+     * @param bool $isCascadeCounted true to count them
+     *
+     * @return void
+     */
+    public function setCascadeCounting(bool $isCascadeCounted): void
+    {
+        $this->isCascadeCounted = $isCascadeCounted;
     }
 
     /**
@@ -409,7 +432,8 @@ class EventLogCleanup
      */
     public function deleteEventLogEntries(int $daysOld, ?int $campaignId, bool $dryRun, array $operations, OutputInterface $output, ?array $excludeEmailIds = null, ?int $batchSize = null, ?int $maxRows = null, bool $archive = false): string
     {
-        $this->changedTables = [];
+        $this->changedTables  = [];
+        $this->cascadedTables = [];
 
         if (!$this->config->isPublished()) {
             return 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
@@ -708,7 +732,9 @@ class EventLogCleanup
                 $queryTemplate = str_replace(self::SET, $this->update[$operation], $queryTemplate);
                 $sql           = 'UPDATE LOW_PRIORITY '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
             } else {
-                $sql = 'DELETE LOW_PRIORITY '.$this->dbPrefix.$operation.' FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+                $rows = str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+                $sql  = 'DELETE LOW_PRIORITY '.$this->dbPrefix.$operation.' FROM '.$rows;
+                $this->recordCascades($operation, $this->cascadeRowCountsOf($operation, $rows));
             }
 
             $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
@@ -956,12 +982,15 @@ class EventLogCleanup
             'table'   => $table,
             'match'   => 'SELECT '.$idColumn.' FROM '.$rows.' ORDER BY '.$idColumn.' FOR UPDATE',
             'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
-            'archive' => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
-            'emails'  => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'archive'  => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
+            'emails'   => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'cascades' => [],
         ];
 
         if (array_key_exists($operation, $this->update)) {
             $statements['write'] = 'UPDATE LOW_PRIORITY '.str_replace(self::SET, $this->update[$operation], $template).$idRange;
+        } elseif ($this->isCascadeCounted && !$this->archive) {
+            $statements['cascades'] = $this->cascadeChildrenOf($table);
         }
 
         return $statements;
@@ -1203,7 +1232,7 @@ class EventLogCleanup
 
             if ([] !== $matchingIds && !$familyKept) {
                 $this->checkContactGuards($operation, $matchingIds);
-                $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds);
+                $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds) + $this->childRowCountsOf($statements['cascades'], $matchingIds);
                 $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
@@ -1322,17 +1351,98 @@ class EventLogCleanup
     }
 
     /**
-     * Adds the child rows a committed batch of the anonymous contacts cleanup removed to the run's cascade counts.
+     * Lists the child tables whose rows a delete on this table removes through a foreign key cascade, each with its column that points here.
+     *
+     * @param string $table the table rows are deleted from, with its prefix
+     *
+     * @return list<CascadeChild> each child table, with its prefix, and its column that points here
+     */
+    private function cascadeChildrenOf(string $table): array
+    {
+        $children = [];
+
+        foreach ($this->readForeignKeys($table) as $key) {
+            if ('CASCADE' === $key['delete_rule']) {
+                $children[] = ['table' => $key['child_table'], 'column' => $key['child_column']];
+            }
+        }
+
+        return $children;
+    }
+
+    /**
+     * Counts, with cascade counting on and before an operation's single delete, the rows of each child table that point at the rows the delete removes, which its cascade removes too.
+     *
+     * @param string $operation the operation whose rows are deleted
+     * @param string $rows      the operation's table and conditions, with the prefix in place
+     *
+     * @return array<string, int> the rows of each child table, by table without the prefix, or none with cascade counting off
+     */
+    private function cascadeRowCountsOf(string $operation, string $rows): array
+    {
+        if (!$this->isCascadeCounted) {
+            return [];
+        }
+
+        $table    = $this->dbPrefix.$operation;
+        $cascaded = [];
+
+        foreach ($this->cascadeChildrenOf($table) as $child) {
+            $childTable            = substr($child['table'], strlen($this->dbPrefix));
+            $cascaded[$childTable] = ($cascaded[$childTable] ?? 0) + DatabaseValue::toInt($this->connection->executeQuery(
+                'SELECT COUNT(*) FROM '.$child['table'].' WHERE '.$child['column'].' IN (SELECT '.$table.'.id FROM '.$rows.')',
+                $this->params[$operation],
+                $this->types[$operation]
+            )->fetchOne());
+        }
+
+        return $cascaded;
+    }
+
+    /**
+     * Counts, before the batch's delete, the rows of each child table that point at the batch's rows, which its cascade removes.
+     *
+     * @param list<CascadeChild>  $children the child tables, with their prefix, and their columns that point at the batch's table
+     * @param non-empty-list<int> $batchIds the IDs of the batch's locked rows
+     *
+     * @return array<string, int> the rows of each child table, by table without the prefix
+     */
+    private function childRowCountsOf(array $children, array $batchIds): array
+    {
+        $cascaded = [];
+
+        foreach ($children as $child) {
+            $childTable            = substr($child['table'], strlen($this->dbPrefix));
+            $cascaded[$childTable] = ($cascaded[$childTable] ?? 0) + DatabaseValue::toInt($this->connection->executeQuery(
+                'SELECT COUNT(*) FROM '.$child['table'].' WHERE '.$child['column'].' IN (:batchIds)',
+                ['batchIds' => $batchIds],
+                ['batchIds' => ArrayParameterType::INTEGER]
+            )->fetchOne());
+        }
+
+        return $cascaded;
+    }
+
+    /**
+     * Adds each child table whose rows a committed batch's cascade removed to the run's cascaded tables, and, for the anonymous contacts cleanup, its rows to the run's cascade counts.
      *
      * @param string             $operation the operation the batch belongs to
-     * @param array<string, int> $cascaded  the rows copied from each child table, by table without the prefix
+     * @param array<string, int> $cascaded  the rows copied or counted in each child table, by table without the prefix
      *
      * @return void
      */
     private function recordCascades(string $operation, array $cascaded): void
     {
-        foreach (self::ANONYMOUS_CONTACTS === $operation ? $cascaded : [] as $childTable => $rows) {
-            if ($rows > 0) {
+        foreach ($cascaded as $childTable => $rows) {
+            if ($rows < 1) {
+                continue;
+            }
+
+            if (!in_array($childTable, $this->cascadedTables, true)) {
+                $this->cascadedTables[] = $childTable;
+            }
+
+            if (self::ANONYMOUS_CONTACTS === $operation) {
                 $this->cascadeRows[$childTable] = ($this->cascadeRows[$childTable] ?? 0) + $rows;
             }
         }
@@ -2586,6 +2696,7 @@ class EventLogCleanup
 
     /**
      * Lists the tables whose rows the last run deleted or changed, without the prefix. A dry run, a disabled plugin and a run that found nothing list none.
+     * A table whose rows only a foreign key cascade removed is listed when setCascadeCounting() was on or the archive copied those rows.
      *
      * @return list<string> the table names, in the order the run changed them
      */
@@ -2627,7 +2738,8 @@ class EventLogCleanup
     }
 
     /**
-     * Lists the tables whose rows a run deleted or changed, without the prefix: the table of each operation with rows, email_stats for the tokens, and each table the contact cascade reached.
+     * Lists the tables whose rows a run deleted or changed, without the prefix: the table of each operation with rows, email_stats for the tokens,
+     * email_list_xref when the segment unlink removed links, and each table whose rows a counted or copied cascade removed.
      *
      * @param array<string, int> $result the rows each operation deleted or changed
      *
@@ -2643,6 +2755,10 @@ class EventLogCleanup
             }
         }
 
-        return array_values(array_unique([...$tables, ...array_keys($this->cascadeRows)]));
+        if ($this->unlinkedLinks > 0) {
+            $tables[] = self::EMAIL_LIST_XREF;
+        }
+
+        return array_values(array_unique([...$tables, ...$this->cascadedTables]));
     }
 }
