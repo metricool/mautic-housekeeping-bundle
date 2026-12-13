@@ -23,6 +23,7 @@ env:
   PHPCS_SHA256: 4b010cd21d8bc8a17e2504792e3c77ef8259126f24caf7eafe7eddef1fa871e9
   INFECTION_VERSION: 0.35.12
   INFECTION_SHA256: b7e9a28e23daf8178c80bb768bc3fd12047e92ef16ea5724af432314a4c01964
+  INFECTION_THREADS: 4
 
 jobs:
   latest:
@@ -186,7 +187,7 @@ jobs:
     name: Mutation tests on Mautic ${{ needs.latest.outputs.version }}
     needs: latest
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 20
     services:
       database:
         image: mysql:8.4
@@ -220,10 +221,20 @@ jobs:
         with:
           coverage: pcov
 
+      - name: Give each Infection worker its own database and local config
+        env:
+          DB_PORT: ${{ job.services.database.ports['3306'] }}
+        run: |
+          for worker in $(seq 1 "${INFECTION_THREADS}"); do
+            mysql --protocol=tcp -h "${DB_HOST}" -P "${DB_PORT}" -u "${DB_USER}" -e "CREATE DATABASE IF NOT EXISTS ${DB_NAME}_${worker}"
+          done
+          cp "${PLUGIN_DIR}/.github/mutation/paths_local.php" config/paths_local.php
+
       - name: Infection
+        timeout-minutes: 15
         env:
           DB_PORT: ${{ job.services.database.ports['3306'] }}
         run: |
           curl -fsSL -o "${RUNNER_TEMP}/infection.phar" "https://github.com/infection/infection/releases/download/${INFECTION_VERSION}/infection.phar"
           echo "${INFECTION_SHA256}  ${RUNNER_TEMP}/infection.phar" | sha256sum --check --strict
-          cd "${PLUGIN_DIR}" && php "${RUNNER_TEMP}/infection.phar" --threads=1 --no-progress --with-uncovered --initial-tests-php-options='-d pcov.enabled=1 -d pcov.directory=.'
+          cd "${PLUGIN_DIR}" && php "${RUNNER_TEMP}/infection.phar" --threads="${INFECTION_THREADS}" --no-progress --with-uncovered --initial-tests-php-options='-d pcov.enabled=1 -d pcov.directory=.'
