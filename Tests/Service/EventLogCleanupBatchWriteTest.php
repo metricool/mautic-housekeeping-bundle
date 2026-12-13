@@ -131,6 +131,47 @@ final class EventLogCleanupBatchWriteTest extends TestCase
     }
 
     /**
+     * Counts, with cascade counting on and no archive, the rows the cascade of a contact batch removes, adds up the counts of one table's keys,
+     * and keeps the whole name of a table without the prefix.
+     *
+     * @return void
+     */
+    public function testCountsTheContactCascadeOfABatchWithoutTheArchive(): void
+    {
+        $keys = [
+            ['child_table' => 'foreign_notes', 'child_column' => 'lead_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1'],
+            ['child_table' => 'foreign_notes', 'child_column' => 'owner_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1'],
+            ['child_table' => 'prefix_table_lead_notes', 'child_column' => 'lead_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1'],
+        ];
+        $range      = ['daysOld' => 30, 'fromId' => 3, 'toId' => 3];
+        $batchIds   = ['batchIds' => [3]];
+        $contacts   = 'SELECT prefix_table_leads.id FROM prefix_table_leads WHERE prefix_table_leads.id IN (:batchIds)';
+        $connection = $this->scriptedConnection([
+            ...self::contactsPrepared($keys, ['foreign_notes' => [], 'prefix_table_lead_notes' => []]),
+            ['query', self::KEYS_SQL, ['table' => 'prefix_table_leads'], self::NAME_TYPES, $keys],
+            ['query', self::KEYS_SQL, ['table' => 'foreign_notes'], self::NAME_TYPES, []],
+            ['query', self::KEYS_SQL, ['table' => 'foreign_notes'], self::NAME_TYPES, []],
+            ['query', self::KEYS_SQL, ['table' => 'prefix_table_lead_notes'], self::NAME_TYPES, []],
+            ['query', self::selectSql(self::CONTACTS, 'leads', 2), ['daysOld' => 30, 'lastId' => 0], self::LIST_TYPES, ['3']],
+            ['statement', self::ISOLATION, [], [], 0],
+            ['query', self::matchSql(self::CONTACTS, 'leads'), $range, self::RANGE_TYPES, ['3']],
+            ['query', 'SELECT COUNT(*) FROM foreign_notes WHERE foreign_notes.lead_id IN ('.$contacts.')', $batchIds, self::BATCH_TYPES, '1'],
+            ['query', 'SELECT COUNT(*) FROM foreign_notes WHERE foreign_notes.owner_id IN ('.$contacts.')', $batchIds, self::BATCH_TYPES, '2'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_lead_notes WHERE prefix_table_lead_notes.lead_id IN ('.$contacts.')', $batchIds, self::BATCH_TYPES, '2'],
+            ['query', 'DELETE LOW_PRIORITY prefix_table_leads FROM '.self::CONTACTS.' AND prefix_table_leads.id BETWEEN :fromId AND :toId', $range, self::RANGE_TYPES, 1],
+        ], 1, 1, 0);
+
+        $cleanup = $this->cleanupOn($connection);
+        $cleanup->setCascadeCounting(true);
+
+        $this->assertSame(
+            '1 leads rows have been deleted. With the contacts, the cascade removed 3 foreign_notes and 2 lead_notes rows.',
+            $cleanup->deleteEventLogEntries(30, null, false, [EventLogCleanup::ANONYMOUS_CONTACTS => true], $this->scriptedOutput(false), null, 2)
+        );
+        $this->assertSame(['prefix_table_leads', 'foreign_notes', 'prefix_table_lead_notes'], $cleanup->changedTables());
+    }
+
+    /**
      * Ends an archived batch at the row limit: the child rows are locked and copied for the trimmed IDs, and the copy and the write stop at the last ID the limit allows.
      *
      * @return void

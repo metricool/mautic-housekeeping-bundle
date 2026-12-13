@@ -26,7 +26,7 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
             ->with(5, 31);
         $eventLogCleanup->expects($this->once())
             ->method('deleteEventLogEntries')
-            ->with(365, null, false, $this->identicalTo(self::operations(false, true)), $this->isInstanceOf(OutputInterface::class), null, 1000, null, false)
+            ->with(365, null, false, $this->identicalTo(self::onlyIpAddresses()), $this->isInstanceOf(OutputInterface::class), null, 1000, null, false)
             ->willReturn('done');
 
         $commandTester = new CommandTester(new EventLogCleanupCommand($eventLogCleanup));
@@ -203,44 +203,20 @@ final class EventLogCleanupCommandIpAddressesTest extends TestCase
     }
 
     /**
-     * Leaves the ip_addresses cleanup out of the run with no flags.
+     * Returns the operations the command passes to the cleanup when --ip-addresses is its only cleanup.
      *
-     * @return void
+     * @return array<string, bool> the operations in the order the command builds them, with only ip_addresses on
      */
-    public function testLeavesIpAddressesOutOfTheDefaultCleanup(): void
-    {
-        $eventLogCleanup = $this->createMock(EventLogCleanup::class);
-        $eventLogCleanup->expects($this->never())
-            ->method('setIpSlice');
-        $eventLogCleanup->expects($this->once())
-            ->method('deleteEventLogEntries')
-            ->with(365, null, false, $this->identicalTo(self::operations(true, false)), $this->isInstanceOf(OutputInterface::class), null, null, null, false)
-            ->willReturn('done');
-
-        $commandTester = new CommandTester(new EventLogCleanupCommand($eventLogCleanup));
-        $commandTester->execute([]);
-
-        $this->assertSame(0, $commandTester->getStatusCode());
-    }
-
-    /**
-     * Returns the operations the command passes to the cleanup.
-     *
-     * @param bool $others      the value of every operation except the tokens, the anonymous contacts and ip_addresses
-     * @param bool $ipAddresses the value of the ip_addresses operation
-     *
-     * @return array<string, bool> the operations in the order the command builds them
-     */
-    private static function operations(bool $others, bool $ipAddresses): array
+    private static function onlyIpAddresses(): array
     {
         return [
-            EventLogCleanup::CAMPAIGN_LEAD_EVENTS => $others,
-            EventLogCleanup::LEAD_EVENTS          => $others,
-            EventLogCleanup::EMAIL_STATS          => $others,
+            EventLogCleanup::CAMPAIGN_LEAD_EVENTS => false,
+            EventLogCleanup::LEAD_EVENTS          => false,
+            EventLogCleanup::EMAIL_STATS          => false,
             EventLogCleanup::EMAIL_STATS_TOKENS   => false,
-            EventLogCleanup::PAGE_HITS            => $others,
+            EventLogCleanup::PAGE_HITS            => false,
             EventLogCleanup::ANONYMOUS_CONTACTS   => false,
-            EventLogCleanup::IP_ADDRESSES         => $ipAddresses,
+            EventLogCleanup::IP_ADDRESSES         => true,
         ];
     }
 }

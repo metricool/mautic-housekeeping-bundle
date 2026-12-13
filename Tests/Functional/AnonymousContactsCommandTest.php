@@ -9,6 +9,7 @@ use Mautic\LeadBundle\Entity\Lead;
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 {
@@ -232,11 +233,89 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
     }
 
     /**
-     * Leaves old anonymous contacts alone when the cleanup runs without the anonymous contacts option.
+     * Optimizes the contacts table and each table their cascade reached, after the run that deleted them, with or without the archive,
+     * and reports the cascade's rows once.
+     *
+     * @dataProvider archiveProvider
+     *
+     * @param bool $archive true to keep a copy of every row
      *
      * @return void
      */
-    public function testIsNotPartOfTheDefaultCleanup(): void
+    #[DataProvider('archiveProvider')]
+    public function testOptimizesTheContactsAndTheTablesTheirCascadeReached(bool $archive): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $old     = $this->fixtureHelper->createAnonymousContact($this->fixtureHelper->daysAgo(400));
+        $segment = $this->fixtureHelper->createSegment('anonymous-optimize');
+
+        $this->fixtureHelper->addContactToSegment($old, $segment);
+        $this->fixtureHelper->createLeadEventLog($old, $this->fixtureHelper->daysAgo(5));
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'           => 30,
+            '--anonymous-contacts' => true,
+            '--batch-size'         => 1,
+            '--archive'            => $archive,
+            '--optimize-tables'    => true,
+        ]);
+
+        $output = $commandTester->getDisplay();
+        $this->assertStringContainsString('With the contacts, the cascade removed 1 lead_event_log and 1 lead_lists_leads rows.', $output);
+        $this->assertStringContainsString('Optimized the 3 tables the run changed: '.MAUTIC_TABLE_PREFIX.'leads, '.MAUTIC_TABLE_PREFIX.'lead_event_log, '.MAUTIC_TABLE_PREFIX.'lead_lists_leads.', $output);
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
+     * Optimizes, without the archive, the failed campaign event table that the cascade reached one level below the campaign events of a deleted contact.
+     *
+     * @return void
+     */
+    public function testOptimizesATableTheCascadeReachedBelowTheContactsChildTables(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $old      = $this->fixtureHelper->createAnonymousContact($this->fixtureHelper->daysAgo(400));
+        $campaign = $this->fixtureHelper->createCampaign('Anonymous Campaign');
+        $event    = $this->fixtureHelper->createCampaignEvent($campaign);
+        $log      = $this->fixtureHelper->createCampaignLeadEventLog($old, $campaign, $event, $this->fixtureHelper->daysAgo(5));
+
+        $this->fixtureHelper->createFailedCampaignEvent($log);
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'           => 30,
+            '--anonymous-contacts' => true,
+            '--batch-size'         => 1,
+            '--optimize-tables'    => true,
+        ]);
+
+        $this->em->clear();
+
+        $output = $commandTester->getDisplay();
+        $this->assertNull($this->em->getRepository(Lead::class)->find($old->getId()));
+        $this->assertStringContainsString('With the contacts, the cascade removed 1 campaign_lead_event_log and 1 campaign_lead_event_failed_log rows.', $output);
+        $this->assertStringContainsString('Optimized the 3 tables the run changed: '.MAUTIC_TABLE_PREFIX.'leads, '.MAUTIC_TABLE_PREFIX.'campaign_lead_event_log, '.MAUTIC_TABLE_PREFIX.'campaign_lead_event_failed_log.', $output);
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
+     * Returns a run with the archive and one without it.
+     *
+     * @return \Generator<string, array{bool}>
+     */
+    public static function archiveProvider(): \Generator
+    {
+        yield 'with the archive' => [true];
+        yield 'without the archive' => [false];
+    }
+
+    /**
+     * Leaves old anonymous contacts alone when the run names another cleanup.
+     *
+     * @return void
+     */
+    public function testIsLeftAloneByTheOtherCleanups(): void
     {
         $this->fixtureHelper->enablePlugin();
 
@@ -244,6 +323,7 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old' => 30,
+            '--lead'     => true,
         ]);
 
         $this->em->clear();

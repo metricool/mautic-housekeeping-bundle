@@ -20,6 +20,10 @@ class EventLogCleanupCommand extends Command
 {
     private const DEFAULT_DAYS = 365;
 
+    private const NO_CLEANUP_ERROR = 'Name at least one cleanup: --campaign-lead, --cmp-id, --lead, --lead-object, --email-stats, --email-stats-tokens, --page-hits, --anonymous-contacts or --ip-addresses.';
+
+    private const OPTIMIZE_ALONE_ERROR = '--optimize-tables needs a cleanup option, because it optimizes only the tables that the cleanup changes.';
+
     /**
      * Sets up the command on the cleanup it runs.
      *
@@ -56,28 +60,26 @@ class EventLogCleanupCommand extends Command
                     new InputOption('lead-object', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of lead_event_log objects to purge (e.g., segment,import). All other objects are kept. Implies --lead.'),
                     new InputOption('page-hits', 'p', InputOption::VALUE_NONE, 'Purge only Hit (page_hit) Records'),
                     new InputOption('email-stats', 'm', InputOption::VALUE_NONE, 'Purge only Email Stats Records where the referenced email entry is currently not published and purge Email Stats Devices. Important: If referenced email is ever switched back to published, the contacts will get the email again. Add --unlink-segments to stop that.'),
-                    new InputOption('email-stats-tokens', 't', InputOption::VALUE_NONE, 'Set only tokens fields in Email Stats Records to NULL. Important: This option can not be combined with any "-c", "-l" or "-m" flag in one command. And: If the option flag "-t" is not set, the NULL setting of tokens will not be done with the basis command, so if you just run mautic:housekeeping without a flag)'),
+                    new InputOption('email-stats-tokens', 't', InputOption::VALUE_NONE, 'Set only tokens fields in Email Stats Records to NULL. Important: This option can not be combined with any "-c", "-l" or "-m" flag in one command.'),
                     new InputOption('cmp-id', 'i', InputOption::VALUE_OPTIONAL, 'Delete only campaign_lead_eventLog for a specific CampaignID. Implies --campaign-lead.', 'none'),
                     new InputOption('exclude-emails', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of email IDs to exclude from deletion (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits.'),
                     new InputOption('exclude-segment-emails', null, InputOption::VALUE_OPTIONAL, 'Also exclude every email that a segment filter names, so deleting its rows cannot change who is in the segment. The filters of every segment, published or not, are read once when the run starts. Reads the '.implode(' and ', EventLogCleanup::SEGMENT_EMAIL_FIELDS).' filters, and also the filter fields you list, comma-separated, whose values are email IDs, such as one a plugin adds. If a filter cannot be read, the run stops before it deletes anything. Works with --email-stats, --email-stats-tokens and --page-hits.', false),
                     new InputOption('unlink-segments', null, InputOption::VALUE_NONE, 'With --email-stats, remove the segments of each email whose email_stats rows are deleted, and of its variants and translations, in the same transaction, so publishing it again cannot send it a second time to the same contacts. The removed links are kept in a '.EventLogCleanup::ARCHIVE_PREFIX.EventLogCleanup::EMAIL_LIST_XREF.' table. The email_stats of a closed email are kept while one of its variants or translations is still open or in --exclude-emails. Needs --batch-size.'),
-                    new InputOption('ip-addresses', null, InputOption::VALUE_NONE, 'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a '.EventLogCleanup::ARCHIVE_PREFIX.'<table> table points at it. Any other table with the same column stops the run. The newest '.EventLogCleanup::IP_KEEP_NEWEST.' IDs are never touched. Needs --batch-size. Not part of the default cleanup. --days-old has no effect on it.'),
-                    new InputOption('anonymous-contacts', null, InputOption::VALUE_NONE, 'Delete the contacts that were never identified and never active, added more than --days-old days ago, with every unique identifier field empty, email included, and no row in a table whose foreign key to leads does not cascade, such as a page hit, a send or a form submission. The rows that a cascade removes with them go too, and --archive keeps a copy of those and of the contacts. Each batch runs at READ COMMITTED. Needs --batch-size. Not part of the default cleanup.'),
+                    new InputOption('ip-addresses', null, InputOption::VALUE_NONE, 'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a '.EventLogCleanup::ARCHIVE_PREFIX.'<table> table points at it. Any other table with the same column stops the run. The newest '.EventLogCleanup::IP_KEEP_NEWEST.' IDs are never touched. Needs --batch-size. --days-old has no effect on it.'),
+                    new InputOption('anonymous-contacts', null, InputOption::VALUE_NONE, 'Delete the contacts that were never identified and never active, added more than --days-old days ago, with every unique identifier field empty, email included, and no row in a table whose foreign key to leads does not cascade, such as a page hit, a send or a form submission. The rows that a cascade removes with them go too, and --archive keeps a copy of those and of the contacts. Each batch runs at READ COMMITTED. Needs --batch-size.'),
                     new InputOption('ip-slice', null, InputOption::VALUE_REQUIRED, 'With --ip-addresses, check only slice N of M, for example 5/31. The IDs are cut into blocks of '.EventLogCleanup::IP_SLICE_BLOCK.', and slice N takes block N and every Mth block after it. Off by default, so every ID is checked.'),
-                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'Optimize all database tables. If no cleanup flag is set, only the optimization runs and no data is deleted.'),
+                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.'),
                 ]
             )
             ->setHelp(
                 <<<'EOT'
-                The <info>%command.name%</info> command is used to clean up the campaign_lead_event_log table, the lead_event_log table, the page_hits table, the email_stats table (but only email_stats entries where the referenced email entry is currently not published) and the email_stats_devices table or just clean up the field tokens in email_stats if the option flag "-t" is set.
+                The <info>%command.name%</info> command deletes old rows from the tables its options name: campaign_lead_event_log, lead_event_log, page_hits, email_stats (only the rows of emails that are not published) with email_stats_devices, the contacts that were never active, and the unused ip_addresses. It can also only empty the tokens field of email_stats. Name at least one cleanup option. A run with none stops with an error.
 
-                <info>php %command.full_name%</info>
+                Delete the page_hits rows older than 365 days:
+                <info>php %command.full_name% --page-hits --days-old=365</info>
 
-                Specify the number of days old data should be before purging:
-                <info>php %command.full_name% --days-old=365</info>
-
-                You can also optionally specify a dry run without deleting any records:
-                <info>php %command.full_name% --days-old=365 --dry-run</info>
+                Count them without deleting anything:
+                <info>php %command.full_name% --page-hits --days-old=365 --dry-run</info>
 
                 Process large tables in batches, each committed on its own:
                 <info>php %command.full_name% --page-hits --batch-size=5000</info>
@@ -97,8 +99,8 @@ class EventLogCleanupCommand extends Command
                 Delete the anonymous contacts that were never active and were added more than 180 days ago, with a copy of each and of the rows that go with them:
                 <info>php %command.full_name% --anonymous-contacts --days-old=180 --batch-size=500 --archive</info>
 
-                If you run --optimize-tables on its own, with no other cleanup flag, no data is deleted. Only the table optimization runs:
-                <info>php %command.full_name% --optimize-tables</info>
+                After the cleanup, optimize the tables it changed, so their free space goes back to the disk:
+                <info>php %command.full_name% --page-hits --batch-size=5000 --optimize-tables</info>
 
                 You can also optionally specify for which campaign the entries should be purged from campaign_lead_event_log:
                 <info>php %command.full_name% --cmp-id=123</info>
@@ -221,9 +223,9 @@ class EventLogCleanupCommand extends Command
             return null;
         }
 
-        $operations = $this->operationsOf($input, $campaignId, $leadObjects, $anonymousContacts, $ipAddresses, $optimizeTables);
+        $operations = $this->operationsOf($input, $campaignId, $leadObjects, $anonymousContacts, $ipAddresses);
 
-        if (!$this->checkTokensCombination($operations, $output)) {
+        if (!$this->checkCleanupChosen($operations, $optimizeTables, $output) || !$this->checkTokensCombination($operations, $output)) {
             return null;
         }
 
@@ -385,20 +387,19 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
-     * Decides which operations run. Only --optimize-tables runs none, and no cleanup option runs the default cleanup.
+     * Decides which operations run, from the cleanup options given.
      *
      * @param InputInterface    $input             the command input
      * @param int|null          $campaignId        the campaign of --cmp-id, or null
      * @param list<string>|null $leadObjects       the objects of --lead-object, or null
      * @param bool              $anonymousContacts true when --anonymous-contacts is given
      * @param bool              $ipAddresses       true when --ip-addresses is given
-     * @param bool              $optimizeTables    true when --optimize-tables is given
      *
      * @return non-empty-array<string, bool> each operation, with true when it runs
      */
-    private function operationsOf(InputInterface $input, ?int $campaignId, ?array $leadObjects, bool $anonymousContacts, bool $ipAddresses, bool $optimizeTables): array
+    private function operationsOf(InputInterface $input, ?int $campaignId, ?array $leadObjects, bool $anonymousContacts, bool $ipAddresses): array
     {
-        $operations = [
+        return [
             EventLogCleanup::CAMPAIGN_LEAD_EVENTS => $input->getOption('campaign-lead') || null !== $campaignId,
             EventLogCleanup::LEAD_EVENTS          => $input->getOption('lead') || null !== $leadObjects,
             EventLogCleanup::EMAIL_STATS          => $input->getOption('email-stats'),
@@ -407,18 +408,26 @@ class EventLogCleanupCommand extends Command
             EventLogCleanup::ANONYMOUS_CONTACTS   => $anonymousContacts,
             EventLogCleanup::IP_ADDRESSES         => $ipAddresses,
         ];
+    }
 
-        $hasCleanupOperations = array_sum($operations) > 0;
-        if ($optimizeTables && !$hasCleanupOperations) {
-            $operations = array_combine(array_keys($operations), array_fill(0, count($operations), false));
-        } elseif (0 === array_sum($operations)) {
-            $operations                                      = array_combine(array_keys($operations), array_fill(0, count($operations), true));
-            $operations[EventLogCleanup::EMAIL_STATS_TOKENS] = false;
-            $operations[EventLogCleanup::ANONYMOUS_CONTACTS] = false;
-            $operations[EventLogCleanup::IP_ADDRESSES]       = false;
+    /**
+     * Checks that the run names at least one cleanup, and prints the error when it names none, with its own wording when --optimize-tables is the only option.
+     *
+     * @param non-empty-array<string, bool> $operations     each operation, with true when it runs
+     * @param bool                          $optimizeTables true when --optimize-tables is given
+     * @param OutputInterface               $output         prints the error
+     *
+     * @return bool true when at least one cleanup runs
+     */
+    private function checkCleanupChosen(array $operations, bool $optimizeTables, OutputInterface $output): bool
+    {
+        if (in_array(true, $operations, true)) {
+            return true;
         }
 
-        return $operations;
+        $output->writeln('<error>'.($optimizeTables ? self::OPTIMIZE_ALONE_ERROR : self::NO_CLEANUP_ERROR).'</error>');
+
+        return false;
     }
 
     /**
@@ -495,7 +504,7 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
-     * Passes the lead objects, the ip_addresses slice and the segment unlink on to the cleanup.
+     * Passes the lead objects, the ip_addresses slice, the segment unlink and, for a run that optimizes, the cascade counting on to the cleanup.
      *
      * @param CleanupOptions $options the options of the run
      *
@@ -513,10 +522,11 @@ class EventLogCleanupCommand extends Command
         }
 
         $this->eventLogCleanup->setUnlinkSegments($options->unlinkSegments);
+        $this->eventLogCleanup->setCascadeCounting($options->optimizeTables && !$options->dryRun);
     }
 
     /**
-     * Runs the cleanup when an operation runs, and prints its message or its error.
+     * Runs the cleanup and prints its message or its error.
      *
      * @param CleanupOptions  $options       the options of the run
      * @param list<int>|null  $excludeEmails the emails whose rows the run keeps, or null for none
@@ -526,33 +536,31 @@ class EventLogCleanupCommand extends Command
      */
     private function runCleanup(CleanupOptions $options, ?array $excludeEmails, OutputInterface $output): bool
     {
-        if (array_sum($options->operations) > 0) {
-            try {
-                $message = $this->eventLogCleanup->deleteEventLogEntries(
-                    $options->daysOld,
-                    $options->campaignId,
-                    $options->dryRun,
-                    $options->operations,
-                    $output,
-                    $excludeEmails,
-                    $options->batchSize,
-                    $options->maxRows,
-                    $options->archive
-                );
-            } catch (\Throwable $e) {
-                $output->writeln(sprintf('<error>Deletion of Log Rows failed because of database error: %s</error>', $e->getMessage()));
+        try {
+            $message = $this->eventLogCleanup->deleteEventLogEntries(
+                $options->daysOld,
+                $options->campaignId,
+                $options->dryRun,
+                $options->operations,
+                $output,
+                $excludeEmails,
+                $options->batchSize,
+                $options->maxRows,
+                $options->archive
+            );
+        } catch (\Throwable $e) {
+            $output->writeln(sprintf('<error>Deletion of Log Rows failed because of database error: %s</error>', $e->getMessage()));
 
-                return false;
-            }
-
-            $output->writeln('<info>'.$message.'</info>');
+            return false;
         }
+
+        $output->writeln('<info>'.$message.'</info>');
 
         return true;
     }
 
     /**
-     * Optimizes every table when asked, except on a dry run, and prints its message or its error.
+     * Optimizes the tables the cleanup changed when asked, except on a dry run, and prints its message or its error.
      *
      * @param CleanupOptions  $options the options of the run
      * @param OutputInterface $output  prints the message or the error
@@ -563,7 +571,7 @@ class EventLogCleanupCommand extends Command
     {
         if ($options->optimizeTables && !$options->dryRun) {
             try {
-                $message = $this->eventLogCleanup->optimizeTables($output);
+                $message = $this->eventLogCleanup->optimizeTables($this->eventLogCleanup->changedTables(), $output);
                 $output->writeln('<info>'.$message.'</info>');
             } catch (\Throwable $e) {
                 $output->writeln(sprintf('<error>Table optimization failed: %s</error>', $e->getMessage()));

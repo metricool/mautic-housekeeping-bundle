@@ -16,7 +16,8 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * @phpstan-type ArchiveChild array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}
  * @phpstan-type ArchivePlan array{copy: string, children: list<ArchiveChild>}
- * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null}
+ * @phpstan-type CascadeChild array{table: string, column: string, referenced: string, parent: int}
+ * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, cascades: list<CascadeChild>}
  * @phpstan-type AddressUsers array{keys: list<string>, columns: list<string>, users: list<string>}
  * @phpstan-type IpStatements array{table: string, lock: string, check: string, copy: string|null, delete: string}
  * @phpstan-type IpScan array{select: string, count: string, batchSize: int, statements: IpStatements, found: AddressUsers}
@@ -191,6 +192,10 @@ class EventLogCleanup
 
     private string $ipMessage = '';
 
+    private int $ipDeletedRows = 0;
+
+    private int $ipCheckedId = 0;
+
     private bool $unlinkSegments = false;
 
     /**
@@ -223,6 +228,22 @@ class EventLogCleanup
      * @var array<string, int>
      */
     private array $cascadeRows = [];
+
+    /**
+     * The tables, named as in the database, whose rows the last run deleted or changed.
+     *
+     * @var list<string>
+     */
+    private array $changedTables = [];
+
+    /**
+     * The tables, named as in the database, whose rows a foreign key cascade of this run's deletes removed, as counted or copied by each batch.
+     *
+     * @var list<string>
+     */
+    private array $cascadedTables = [];
+
+    private bool $isCascadeCounted = false;
 
     /**
      * The rows that point at rows the cascade of the anonymous contacts cleanup would remove, for each table without the prefix, counted on a dry run.
@@ -303,6 +324,19 @@ class EventLogCleanup
     public function setUnlinkSegments(bool $unlinkSegments): void
     {
         $this->unlinkSegments = $unlinkSegments;
+    }
+
+    /**
+     * Makes each delete count, before it runs, the rows its foreign key cascades remove from each table they reach, at every level, so changedTables() lists those tables.
+     * With the archive on the copies already count them, and without it each batch sends one count per cascading key that reaches rows.
+     *
+     * @param bool $isCascadeCounted true to count them
+     *
+     * @return void
+     */
+    public function setCascadeCounting(bool $isCascadeCounted): void
+    {
+        $this->isCascadeCounted = $isCascadeCounted;
     }
 
     /**
@@ -398,6 +432,9 @@ class EventLogCleanup
      */
     public function deleteEventLogEntries(int $daysOld, ?int $campaignId, bool $dryRun, array $operations, OutputInterface $output, ?array $excludeEmailIds = null, ?int $batchSize = null, ?int $maxRows = null, bool $archive = false): string
     {
+        $this->changedTables  = [];
+        $this->cascadedTables = [];
+
         if (!$this->config->isPublished()) {
             return 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
         }
@@ -424,6 +461,10 @@ class EventLogCleanup
         if ($ipAddresses) {
             $operations[self::IP_ADDRESSES] = true;
             $result[self::IP_ADDRESSES]     = 0 === $this->rowsLeft ? 0 : $this->cleanIpAddresses($dryRun, $batchSize ?? 0, $output);
+        }
+
+        if (!$dryRun) {
+            $this->changedTables = $this->changedTablesOf($result);
         }
 
         return $this->runMessage($operations, $result, $dryRun, $unlinkSegments, $maxRows).$this->ipMessage;
@@ -691,7 +732,13 @@ class EventLogCleanup
                 $queryTemplate = str_replace(self::SET, $this->update[$operation], $queryTemplate);
                 $sql           = 'UPDATE LOW_PRIORITY '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
             } else {
-                $sql = 'DELETE LOW_PRIORITY '.$this->dbPrefix.$operation.' FROM '.str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+                $table = $this->dbPrefix.$operation;
+                $rows  = str_replace(self::PREFIX, $this->dbPrefix, $queryTemplate);
+                $sql   = 'DELETE LOW_PRIORITY '.$table.' FROM '.$rows;
+
+                if ($this->isCascadeCounted) {
+                    $this->recordCascades($operation, $this->cascadeRowCountsOf($this->cascadeChildrenOf($table), $table, $rows, $this->params[$operation], $this->types[$operation]));
+                }
             }
 
             $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
@@ -939,12 +986,15 @@ class EventLogCleanup
             'table'   => $table,
             'match'   => 'SELECT '.$idColumn.' FROM '.$rows.' ORDER BY '.$idColumn.' FOR UPDATE',
             'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
-            'archive' => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
-            'emails'  => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'archive'  => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
+            'emails'   => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'cascades' => [],
         ];
 
         if (array_key_exists($operation, $this->update)) {
             $statements['write'] = 'UPDATE LOW_PRIORITY '.str_replace(self::SET, $this->update[$operation], $template).$idRange;
+        } elseif ($this->isCascadeCounted && !$this->archive) {
+            $statements['cascades'] = $this->cascadeChildrenOf($table);
         }
 
         return $statements;
@@ -1094,12 +1144,14 @@ class EventLogCleanup
     /**
      * Reads every foreign key that points at a table of this database, one row per column, ordered by the table and column that point.
      * Rejects a key that comes from a table in another database, because a copy, a count or a check here could not reach it.
+     * With $isCascadeOnly it keeps only the keys whose delete cascades, so a key from another database that does not cascade is left out before that check.
      *
-     * @param string $table the table pointed at, with its prefix
+     * @param string $table         the table pointed at, with its prefix
+     * @param bool   $isCascadeOnly true to read only the keys whose delete cascades
      *
      * @return list<array{child_table: string, child_column: string, referenced_column: string, delete_rule: string}> each key's table and column, the column it points at, and what a delete does to it
      */
-    private function readForeignKeys(string $table): array
+    private function readForeignKeys(string $table, bool $isCascadeOnly = false): array
     {
         $keys = $this->connection->executeQuery(
             'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME',
@@ -1107,18 +1159,28 @@ class EventLogCleanup
             ['table' => \PDO::PARAM_STR]
         )->fetchAllAssociative();
 
+        $foreignKeys = [];
+
         foreach ($keys as $key) {
+            $deleteRule = DatabaseValue::toText($key['delete_rule']);
+
+            if ($isCascadeOnly && 'CASCADE' !== $deleteRule) {
+                continue;
+            }
+
             if (1 !== DatabaseValue::toInt($key['same_schema'])) {
                 throw new \RuntimeException('Cannot work on '.$table.', because '.DatabaseValue::toText($key['child_table']).' in another database points at it.');
             }
+
+            $foreignKeys[] = [
+                'child_table'       => DatabaseValue::toText($key['child_table']),
+                'child_column'      => DatabaseValue::toText($key['child_column']),
+                'referenced_column' => DatabaseValue::toText($key['referenced_column']),
+                'delete_rule'       => $deleteRule,
+            ];
         }
 
-        return array_map(static fn (array $key): array => [
-            'child_table'       => DatabaseValue::toText($key['child_table']),
-            'child_column'      => DatabaseValue::toText($key['child_column']),
-            'referenced_column' => DatabaseValue::toText($key['referenced_column']),
-            'delete_rule'       => DatabaseValue::toText($key['delete_rule']),
-        ], $keys);
+        return $foreignKeys;
     }
 
     /**
@@ -1186,7 +1248,9 @@ class EventLogCleanup
 
             if ([] !== $matchingIds && !$familyKept) {
                 $this->checkContactGuards($operation, $matchingIds);
-                $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds);
+                $batchRows   = $statements['table'].' WHERE '.$statements['table'].'.id IN (:batchIds)';
+                $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds)
+                    + $this->cascadeRowCountsOf($statements['cascades'], $statements['table'], $batchRows, ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
                 $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
@@ -1239,7 +1303,7 @@ class EventLogCleanup
      * @param ArchivePlan|null    $archive  the archive statements, or null when the archive is off
      * @param non-empty-list<int> $batchIds the IDs of the batch's locked rows
      *
-     * @return array<string, int> the rows copied from each child table, by table without the prefix
+     * @return array<string, int> the rows copied from each child table, by table with its prefix
      */
     private function archiveChildRows(?array $archive, array $batchIds): array
     {
@@ -1271,7 +1335,7 @@ class EventLogCleanup
                 throw new \RuntimeException('Archive check failed on '.$child['source'].': '.$copiedRows.' rows copied, '.$lockedRows.' expected. The batch was rolled back.');
             }
 
-            $cascaded[substr($child['source'], strlen($this->dbPrefix))] = $copiedRows;
+            $cascaded[$child['source']] = $copiedRows;
         }
 
         return $cascaded;
@@ -1305,20 +1369,115 @@ class EventLogCleanup
     }
 
     /**
-     * Adds the child rows a committed batch of the anonymous contacts cleanup removed to the run's cascade counts.
+     * Lists every table that a delete on this table reaches through foreign key cascades, at every level, each table once per cascading key that reaches it.
+     * Each entry follows the entry of its parent, and a table already on the way down to it is left out, so a loop of keys ends.
+     *
+     * @param string $table the table rows are deleted from, with its prefix
+     *
+     * @return list<CascadeChild> each table as named in the database, its column, the parent column it points at, and its parent's place in the list, or -1 for $table
+     */
+    private function cascadeChildrenOf(string $table): array
+    {
+        $children = [];
+        $this->addCascadeChildren($table, -1, [$table], $children);
+
+        return $children;
+    }
+
+    /**
+     * Adds to the list each table whose rows a delete on this table removes through a cascading key, followed by the tables below it.
+     *
+     * @param string             $table    the table rows are deleted from, as named in the database
+     * @param int                $parent   the place of $table in the list, or -1 for the table of the operation
+     * @param list<string>       $path     the tables from the operation's table down to $table
+     * @param list<CascadeChild> $children the list so far
+     *
+     * @return void
+     */
+    private function addCascadeChildren(string $table, int $parent, array $path, array &$children): void
+    {
+        foreach ($this->readForeignKeys($table, true) as $key) {
+            if (in_array($key['child_table'], $path, true)) {
+                continue;
+            }
+
+            $children[] = ['table' => $key['child_table'], 'column' => $key['child_column'], 'referenced' => $key['referenced_column'], 'parent' => $parent];
+            $this->addCascadeChildren($key['child_table'], count($children) - 1, [...$path, $key['child_table']], $children);
+        }
+    }
+
+    /**
+     * Counts, before a delete, the rows its cascades remove from each table they reach: the rows that point at the deleted rows, then the rows that point at those, level by level.
+     * A table below rows that no row points at is not counted, because nothing reaches it.
+     *
+     * @param list<CascadeChild>                        $children the tables the cascades reach, from cascadeChildrenOf()
+     * @param string                                    $table    the table rows are deleted from, with its prefix
+     * @param string                                    $rows     the table and the conditions of the rows the delete removes
+     * @param array<string, int|list<int>|list<string>> $params   the parameters of $rows
+     * @param array<string, int>                        $types    the types of $params
+     *
+     * @return array<string, int> the rows each table loses, by table as named in the database
+     */
+    private function cascadeRowCountsOf(array $children, string $table, string $rows, array $params, array $types): array
+    {
+        $reachedRows = [-1 => ['table' => $table, 'rows' => $rows]];
+        $cascaded    = [];
+
+        foreach ($children as $place => $child) {
+            $parent = $reachedRows[$child['parent']] ?? null;
+
+            if (null === $parent) {
+                continue;
+            }
+
+            $childRows = $child['table'].' WHERE '.$child['table'].'.'.$child['column'].' IN (SELECT '.$parent['table'].'.'.$child['referenced'].' FROM '.$parent['rows'].')';
+            $count     = DatabaseValue::toInt($this->connection->executeQuery('SELECT COUNT(*) FROM '.$childRows, $params, $types)->fetchOne());
+
+            if ($count > 0) {
+                $reachedRows[$place]       = ['table' => $child['table'], 'rows' => $childRows];
+                $cascaded[$child['table']] = ($cascaded[$child['table']] ?? 0) + $count;
+            }
+        }
+
+        return $cascaded;
+    }
+
+    /**
+     * Adds each table whose rows a committed batch's cascade removed to the run's cascaded tables, and, for the anonymous contacts cleanup, its rows to the run's cascade counts.
      *
      * @param string             $operation the operation the batch belongs to
-     * @param array<string, int> $cascaded  the rows copied from each child table, by table without the prefix
+     * @param array<string, int> $cascaded  the rows copied or counted in each table, by table as named in the database
      *
      * @return void
      */
     private function recordCascades(string $operation, array $cascaded): void
     {
-        foreach (self::ANONYMOUS_CONTACTS === $operation ? $cascaded : [] as $childTable => $rows) {
-            if ($rows > 0) {
-                $this->cascadeRows[$childTable] = ($this->cascadeRows[$childTable] ?? 0) + $rows;
+        foreach ($cascaded as $table => $rows) {
+            if ($rows < 1) {
+                continue;
+            }
+
+            if (!in_array($table, $this->cascadedTables, true)) {
+                $this->cascadedTables[] = $table;
+            }
+
+            if (self::ANONYMOUS_CONTACTS === $operation) {
+                $name                     = $this->unprefixedNameOf($table);
+                $this->cascadeRows[$name] = ($this->cascadeRows[$name] ?? 0) + $rows;
             }
         }
+    }
+
+    /**
+     * Returns a table's name without the prefix, or its whole name when it does not start with the prefix.
+     *
+     * @param string $table the table as named in the database
+     *
+     * @return string the name without the prefix
+     */
+    private function unprefixedNameOf(string $table): string
+    {
+        return str_starts_with($table, $this->dbPrefix) ? substr($table, strlen($this->dbPrefix)) : $table;
     }
 
     /**
@@ -1964,6 +2123,9 @@ class EventLogCleanup
             throw new \LogicException('The ip_addresses cleanup cannot run inside an open transaction.');
         }
 
+        $this->ipDeletedRows = 0;
+        $this->ipCheckedId   = 0;
+
         $table = $this->dbPrefix.self::IP_ADDRESSES;
         $copy  = $this->archive ? $this->prepareArchive(self::IP_ADDRESSES, $table, $table.' WHERE '.$table.'.id IN (:batchIds)')['copy'] : null;
         $found = $this->findAddressUsers($table, $output);
@@ -2031,7 +2193,7 @@ class EventLogCleanup
 
     /**
      * Checks every range of the run's slice until the row limit is reached, and puts back the lock waits it lowered, also when a batch fails.
-     * A failure to put them back after a failed batch is ignored, so the batch's own error is the one thrown.
+     * When a batch or a read fails, it logs how far the run got before it throws that error on.
      *
      * @param list<array{0: int, 1: int}> $ranges the first and last ID of each range, in ID order
      * @param IpScan                      $scan   the statements of the run
@@ -2061,27 +2223,26 @@ class EventLogCleanup
                 $reached = $lastId;
             }
         } catch (\Throwable $throwable) {
-            $this->restoreAfterFailure($saved, $output);
+            $this->logger->error('The ip_addresses cleanup stopped after deleting '.$this->ipDeletedRows.' rows, with slice '.$this->ipSlice.' of '.$this->ipSlices.' checked up to ID '.$this->ipCheckedId.': '.$throwable->getMessage());
+            $this->restoreIpLockWaitsAfterRun($saved, $output);
 
             throw $throwable;
         }
 
-        if (null !== $saved) {
-            $this->restoreIpLockWaits($saved, $output);
-        }
+        $this->restoreIpLockWaitsAfterRun($saved, $output);
 
         return [$total, $kept, $reached];
     }
 
     /**
-     * Puts back the lock waits after a failed batch when the run lowered them, and ignores a failure to do so.
+     * Puts back the lock waits when the run lowered them, and logs a warning when that fails instead of throwing, so it never turns a finished run into a failed one or hides the error of a failed batch.
      *
      * @param array{0: int, 1: int}|null $saved  the lock waits to put back, or null when the run did not lower them
      * @param OutputInterface            $output prints the statement when verbose
      *
      * @return void
      */
-    private function restoreAfterFailure(?array $saved, OutputInterface $output): void
+    private function restoreIpLockWaitsAfterRun(?array $saved, OutputInterface $output): void
     {
         if (null === $saved) {
             return;
@@ -2089,7 +2250,8 @@ class EventLogCleanup
 
         try {
             $this->restoreIpLockWaits($saved, $output);
-        } catch (\Throwable) {
+        } catch (\Throwable $throwable) {
+            $this->logger->warning('The lock waits of this session could not be put back after the ip_addresses cleanup: '.$throwable->getMessage());
         }
     }
 
@@ -2146,23 +2308,45 @@ class EventLogCleanup
 
         do {
             $limit = null === $this->rowsLeft ? $scan['batchSize'] : min($scan['batchSize'], $this->rowsLeft);
-            $ids   = DatabaseValue::toIntList($this->connection->executeQuery($scan['select'].$limit, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+            $ids   = $this->readUnusedIpIds($scan['select'].$limit, $window);
 
             if ([] !== $ids) {
                 $saved ??= $this->limitIpLockWaits($output);
                 $batchWritten = $this->writeIpBatch($scan['statements'], $ids, $scan['found']);
                 $written += $batchWritten;
                 $kept += count($ids) - $batchWritten;
+                $this->ipDeletedRows += $batchWritten;
 
                 if (null !== $this->rowsLeft) {
                     $this->rowsLeft = max(0, $this->rowsLeft - $batchWritten);
                 }
             }
 
-            $window['lastId'] = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
+            $window['lastId']  = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
+            $this->ipCheckedId = $window['lastId'];
         } while ($window['lastId'] < $window['toId'] && 0 !== $this->rowsLeft);
 
         return [$written, $kept, $window['lastId']];
+    }
+
+    /**
+     * Reads the IDs of the next unused addresses of a window, and reads them once more when a lock wait timed out, as a batch tries once more.
+     * The run has lowered the lock waits to IP_LOCK_WAIT_TIMEOUT seconds after its first batch, so a read that waits on a metadata lock gives up after that time.
+     *
+     * @param string                        $sql    the select of the window, with its row limit
+     * @param array{lastId: int, toId: int} $window the ID after which the window starts, and its last ID
+     *
+     * @return list<int> the IDs found, in ID order
+     */
+    private function readUnusedIpIds(string $sql, array $window): array
+    {
+        try {
+            return DatabaseValue::toIntList($this->connection->executeQuery($sql, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+        } catch (RetryableException $exception) {
+            $this->logger->warning('The ip_addresses read after ID '.$window['lastId'].' waited too long for a lock and runs once more: '.$exception->getMessage());
+
+            return DatabaseValue::toIntList($this->connection->executeQuery($sql, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+        }
     }
 
     /**
@@ -2402,7 +2586,7 @@ class EventLogCleanup
     }
 
     /**
-     * Lowers this session's row and metadata lock waits to IP_LOCK_WAIT_TIMEOUT seconds, so a batch never holds its locks for long while it waits.
+     * Lowers this session's row and metadata lock waits to IP_LOCK_WAIT_TIMEOUT seconds, or keeps a lower wait the session already has, so a batch never holds its locks for long while it waits.
      *
      * @param OutputInterface $output prints the statement when verbose
      *
@@ -2417,7 +2601,7 @@ class EventLogCleanup
         }
 
         $waits = [DatabaseValue::toInt($saved[0]), DatabaseValue::toInt($saved[1])];
-        $sql   = 'SET SESSION innodb_lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT.', lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT;
+        $sql   = 'SET SESSION innodb_lock_wait_timeout = '.min($waits[0], self::IP_LOCK_WAIT_TIMEOUT).', lock_wait_timeout = '.min($waits[1], self::IP_LOCK_WAIT_TIMEOUT);
 
         if ($output->isVerbose()) {
             $output->writeln($sql);
@@ -2543,50 +2727,69 @@ class EventLogCleanup
     }
 
     /**
-     * Optimizes every table of the database in one statement, and logs a failure before it throws it on.
+     * Lists the tables whose rows the last run deleted or changed, named as in the database. A dry run, a disabled plugin and a run that found nothing list none.
+     * A table whose rows only a foreign key cascade removed is listed when setCascadeCounting() was on or the archive copied those rows.
      *
+     * @return list<string> the table names, with their prefix, in the order the run changed them
+     */
+    public function changedTables(): array
+    {
+        return $this->changedTables;
+    }
+
+    /**
+     * Optimizes the given tables in one statement, and logs a failure before it throws it on.
+     *
+     * @param list<string>    $tables the table names as in the database, with their prefix
      * @param OutputInterface $output prints the statement when verbose
      *
      * @return string what was optimized
      */
-    public function optimizeTables(OutputInterface $output): string
+    public function optimizeTables(array $tables, OutputInterface $output): string
     {
-        try {
-            $tables = $this->getAllTables();
-
-            if ([] === $tables) {
-                return 'No tables found to optimize.';
-            }
-
-            $tableList = '`'.implode('`, `', $tables).'`';
-            $sql       = "OPTIMIZE TABLE {$tableList}";
-
-            if ($output->isVerbose()) {
-                $output->writeln('Optimizing '.count($tables).' tables...');
-                $output->writeln($sql);
-            }
-
-            $statement = $this->connection->executeQuery($sql);
-            $results   = $statement->fetchAllAssociative();
-
-            return 'All tables have been optimized.';
-        } catch (\Throwable $e) {
-            $errorMsg = 'Table optimization failed: '.$e->getMessage();
-            $this->logger->error($errorMsg);
-            throw $e;
+        if ([] === $tables) {
+            return 'The run changed no table, so none was optimized.';
         }
+
+        $sql = 'OPTIMIZE TABLE `'.implode('`, `', $tables).'`';
+
+        if ($output->isVerbose()) {
+            $output->writeln($sql);
+        }
+
+        try {
+            $this->connection->executeQuery($sql)->fetchAllAssociative();
+        } catch (\Throwable $throwable) {
+            $this->logger->error('Table optimization failed: '.$throwable->getMessage());
+
+            throw $throwable;
+        }
+
+        return 'Optimized the '.(1 === count($tables) ? 'table' : count($tables).' tables').' the run changed: '.implode(', ', $tables).'.';
     }
 
     /**
-     * Lists every table of the database.
+     * Lists the tables whose rows a run deleted or changed, named as in the database: the table of each operation with rows, email_stats for the tokens,
+     * email_list_xref when the segment unlink removed links, and each table whose rows a counted or copied cascade removed.
      *
-     * @return list<string> the table names
+     * @param array<string, int> $result the rows each operation deleted or changed
+     *
+     * @return list<string> the table names, with their prefix, each once, in the order the run changed them
      */
-    private function getAllTables(): array
+    private function changedTablesOf(array $result): array
     {
-        $sql       = 'SHOW TABLES';
-        $statement = $this->connection->executeQuery($sql);
+        $tables = [];
 
-        return DatabaseValue::toTextList($statement->fetchFirstColumn());
+        foreach ($result as $operation => $rows) {
+            if ($rows > 0) {
+                $tables[] = $this->dbPrefix.(self::EMAIL_STATS_TOKENS === $operation ? self::EMAIL_STATS : $operation);
+            }
+        }
+
+        if ($this->unlinkedLinks > 0) {
+            $tables[] = $this->dbPrefix.self::EMAIL_LIST_XREF;
+        }
+
+        return array_values(array_unique([...$tables, ...$this->cascadedTables]));
     }
 }

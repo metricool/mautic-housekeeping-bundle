@@ -78,6 +78,32 @@ final class UnlinkSegmentsCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Optimizes email_list_xref after the stats when the run removed segment links.
+     *
+     * @return void
+     */
+    public function testOptimizesTheLinkTableWhenTheRunRemovedSegments(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $contact = $this->fixtureHelper->createContact('unlink-optimize@test.com');
+        $segment = $this->fixtureHelper->createSegment('unlink-optimize');
+        $email   = $this->fixtureHelper->createSegmentEmail('Unlink Optimize Email', false, [$segment]);
+        $this->fixtureHelper->createEmailStat($contact, $email, $this->fixtureHelper->daysAgo(400));
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'        => 30,
+            '--email-stats'     => true,
+            '--unlink-segments' => true,
+            '--batch-size'      => 1,
+            '--optimize-tables' => true,
+        ]);
+
+        $this->assertStringContainsString('Optimized the 2 tables the run changed: '.MAUTIC_TABLE_PREFIX.'email_stats, '.MAUTIC_TABLE_PREFIX.EventLogCleanup::EMAIL_LIST_XREF.'.', $commandTester->getDisplay());
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
      * Keeps the segment links of a closed email whose stats are all too recent to delete.
      *
      * @return void

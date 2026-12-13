@@ -30,13 +30,13 @@ final class EventLogCleanupCommandOptimizeMessageTest extends TestCase
     public function testPrintsTheOptimizationMessageInTheInfoStyle(string $message, string $display): void
     {
         $cleanup = $this->createMock(EventLogCleanup::class);
-        $cleanup->expects($this->never())->method('deleteEventLogEntries');
+        $cleanup->expects($this->once())->method('deleteEventLogEntries')->willReturn('done');
         $cleanup->expects($this->once())->method('optimizeTables')->willReturn($message);
 
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
-        $this->assertSame(0, $tester->execute(['--optimize-tables' => true], ['decorated' => true]));
-        $this->assertSame($display.PHP_EOL, $tester->getDisplay());
+        $this->assertSame(0, $tester->execute(['--lead' => true, '--optimize-tables' => true], ['decorated' => true]));
+        $this->assertSame(self::GREEN.'done'.self::DEFAULT_COLOR.PHP_EOL.$display.PHP_EOL, $tester->getDisplay());
     }
 
     /**
@@ -47,8 +47,8 @@ final class EventLogCleanupCommandOptimizeMessageTest extends TestCase
     public static function messageProvider(): \Generator
     {
         yield 'a plain message' => [
-            'All tables have been optimized.',
-            self::GREEN.'All tables have been optimized.'.self::DEFAULT_COLOR,
+            'Optimized the table the run changed: lead_event_log.',
+            self::GREEN.'Optimized the table the run changed: lead_event_log.'.self::DEFAULT_COLOR,
         ];
         yield 'a message that closes the info style' => [
             'Optimized 3 tables.</info> <comment>2 tables were skipped.</comment>',

@@ -358,16 +358,16 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
-     * Leaves unused addresses alone in the run with no flags.
+     * Leaves unused addresses alone when the run names another cleanup.
      *
      * @return void
      */
-    public function testDefaultCleanupLeavesIpAddressesAlone(): void
+    public function testOtherCleanupsLeaveIpAddressesAlone(): void
     {
         $unused = $this->fixtureHelper->createIpAddress('192.0.2.25');
         $this->keepNewestPast();
 
-        $commandTester = $this->testSymfonyCommand('mautic:housekeeping');
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', ['--page-hits' => true]);
 
         $this->assertTrue($this->addressExists((int) $unused->getId()));
         $this->assertStringNotContainsString('ip_addresses', $commandTester->getDisplay());

@@ -18,7 +18,8 @@ Feature: Housekeeping deletes nothing while the plugin is disabled
     Then the command ends with exit code 0
     And "on@example.com" has 0 contact event logs
 
-  Scenario: The table optimization still runs while the plugin is disabled
-    When I run "mautic:housekeeping --optimize-tables"
+  Scenario: The table optimization changes nothing while the plugin is disabled
+    When I run "mautic:housekeeping --lead --optimize-tables"
     Then the command ends with exit code 0
-    And the output says "All tables have been optimized."
+    And the output says "Mautic Housekeeping is currently not enabled"
+    And the output says "The run changed no table, so none was optimized."

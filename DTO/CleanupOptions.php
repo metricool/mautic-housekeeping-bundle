@@ -23,7 +23,7 @@ final class CleanupOptions
      * @param bool                          $dryRun             true to only count
      * @param int|null                      $campaignId         the campaign whose event log rows to clean, or null for every campaign
      * @param list<int>|null                $excludeEmails      the emails whose rows the run keeps, or null for none
-     * @param bool                          $optimizeTables     true to optimize every table after the run
+     * @param bool                          $optimizeTables     true to optimize the tables the run changed, after the run
      * @param list<string>|null             $leadObjects        the lead_event_log objects to clean, or null for every object
      * @param non-empty-array<string, bool> $operations         each operation, with true when it runs
      */
