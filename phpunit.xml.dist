@@ -6,7 +6,7 @@
     colors="true"
     processIsolation="false"
     stopOnFailure="false"
-    bootstrap="../../vendor/autoload.php"
+    bootstrap="Tests/bootstrap.php"
     failOnRisky="true"
     failOnWarning="true"
     cacheDirectory="../../var/cache/phpunit-housekeeping"
