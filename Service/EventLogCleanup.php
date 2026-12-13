@@ -191,6 +191,10 @@ class EventLogCleanup
 
     private string $ipMessage = '';
 
+    private int $ipDeletedRows = 0;
+
+    private int $ipCheckedId = 0;
+
     private bool $unlinkSegments = false;
 
     /**
@@ -1977,6 +1981,9 @@ class EventLogCleanup
             throw new \LogicException('The ip_addresses cleanup cannot run inside an open transaction.');
         }
 
+        $this->ipDeletedRows = 0;
+        $this->ipCheckedId   = 0;
+
         $table = $this->dbPrefix.self::IP_ADDRESSES;
         $copy  = $this->archive ? $this->prepareArchive(self::IP_ADDRESSES, $table, $table.' WHERE '.$table.'.id IN (:batchIds)')['copy'] : null;
         $found = $this->findAddressUsers($table, $output);
@@ -2044,7 +2051,7 @@ class EventLogCleanup
 
     /**
      * Checks every range of the run's slice until the row limit is reached, and puts back the lock waits it lowered, also when a batch fails.
-     * A failure to put them back after a failed batch is ignored, so the batch's own error is the one thrown.
+     * When a batch or a read fails, it logs how far the run got before it throws that error on.
      *
      * @param list<array{0: int, 1: int}> $ranges the first and last ID of each range, in ID order
      * @param IpScan                      $scan   the statements of the run
@@ -2074,27 +2081,26 @@ class EventLogCleanup
                 $reached = $lastId;
             }
         } catch (\Throwable $throwable) {
-            $this->restoreAfterFailure($saved, $output);
+            $this->logger->error('The ip_addresses cleanup stopped after deleting '.$this->ipDeletedRows.' rows, with slice '.$this->ipSlice.' of '.$this->ipSlices.' checked up to ID '.$this->ipCheckedId.': '.$throwable->getMessage());
+            $this->restoreIpLockWaitsAfterRun($saved, $output);
 
             throw $throwable;
         }
 
-        if (null !== $saved) {
-            $this->restoreIpLockWaits($saved, $output);
-        }
+        $this->restoreIpLockWaitsAfterRun($saved, $output);
 
         return [$total, $kept, $reached];
     }
 
     /**
-     * Puts back the lock waits after a failed batch when the run lowered them, and ignores a failure to do so.
+     * Puts back the lock waits when the run lowered them, and logs a warning when that fails instead of throwing, so it never turns a finished run into a failed one or hides the error of a failed batch.
      *
      * @param array{0: int, 1: int}|null $saved  the lock waits to put back, or null when the run did not lower them
      * @param OutputInterface            $output prints the statement when verbose
      *
      * @return void
      */
-    private function restoreAfterFailure(?array $saved, OutputInterface $output): void
+    private function restoreIpLockWaitsAfterRun(?array $saved, OutputInterface $output): void
     {
         if (null === $saved) {
             return;
@@ -2102,7 +2108,8 @@ class EventLogCleanup
 
         try {
             $this->restoreIpLockWaits($saved, $output);
-        } catch (\Throwable) {
+        } catch (\Throwable $throwable) {
+            $this->logger->warning('The lock waits of this session could not be put back after the ip_addresses cleanup: '.$throwable->getMessage());
         }
     }
 
@@ -2159,23 +2166,45 @@ class EventLogCleanup
 
         do {
             $limit = null === $this->rowsLeft ? $scan['batchSize'] : min($scan['batchSize'], $this->rowsLeft);
-            $ids   = DatabaseValue::toIntList($this->connection->executeQuery($scan['select'].$limit, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+            $ids   = $this->readUnusedIpIds($scan['select'].$limit, $window);
 
             if ([] !== $ids) {
                 $saved ??= $this->limitIpLockWaits($output);
                 $batchWritten = $this->writeIpBatch($scan['statements'], $ids, $scan['found']);
                 $written += $batchWritten;
                 $kept += count($ids) - $batchWritten;
+                $this->ipDeletedRows += $batchWritten;
 
                 if (null !== $this->rowsLeft) {
                     $this->rowsLeft = max(0, $this->rowsLeft - $batchWritten);
                 }
             }
 
-            $window['lastId'] = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
+            $window['lastId']  = [] !== $ids && count($ids) === $limit ? $ids[count($ids) - 1] : $window['toId'];
+            $this->ipCheckedId = $window['lastId'];
         } while ($window['lastId'] < $window['toId'] && 0 !== $this->rowsLeft);
 
         return [$written, $kept, $window['lastId']];
+    }
+
+    /**
+     * Reads the IDs of the next unused addresses of a window, and reads them once more when a lock wait timed out, as a batch tries once more.
+     * The run has lowered the lock waits to IP_LOCK_WAIT_TIMEOUT seconds after its first batch, so a read that waits on a metadata lock gives up after that time.
+     *
+     * @param string                        $sql    the select of the window, with its row limit
+     * @param array{lastId: int, toId: int} $window the ID after which the window starts, and its last ID
+     *
+     * @return list<int> the IDs found, in ID order
+     */
+    private function readUnusedIpIds(string $sql, array $window): array
+    {
+        try {
+            return DatabaseValue::toIntList($this->connection->executeQuery($sql, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+        } catch (RetryableException $exception) {
+            $this->logger->warning('The ip_addresses read after ID '.$window['lastId'].' waited too long for a lock and runs once more: '.$exception->getMessage());
+
+            return DatabaseValue::toIntList($this->connection->executeQuery($sql, $window, self::IP_WINDOW_TYPES)->fetchFirstColumn());
+        }
     }
 
     /**
@@ -2415,7 +2444,7 @@ class EventLogCleanup
     }
 
     /**
-     * Lowers this session's row and metadata lock waits to IP_LOCK_WAIT_TIMEOUT seconds, so a batch never holds its locks for long while it waits.
+     * Lowers this session's row and metadata lock waits to IP_LOCK_WAIT_TIMEOUT seconds, or keeps a lower wait the session already has, so a batch never holds its locks for long while it waits.
      *
      * @param OutputInterface $output prints the statement when verbose
      *
@@ -2430,7 +2459,7 @@ class EventLogCleanup
         }
 
         $waits = [DatabaseValue::toInt($saved[0]), DatabaseValue::toInt($saved[1])];
-        $sql   = 'SET SESSION innodb_lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT.', lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT;
+        $sql   = 'SET SESSION innodb_lock_wait_timeout = '.min($waits[0], self::IP_LOCK_WAIT_TIMEOUT).', lock_wait_timeout = '.min($waits[1], self::IP_LOCK_WAIT_TIMEOUT);
 
         if ($output->isVerbose()) {
             $output->writeln($sql);
