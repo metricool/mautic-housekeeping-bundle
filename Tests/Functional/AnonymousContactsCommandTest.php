@@ -268,6 +268,38 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Optimizes, without the archive, the failed campaign event table that the cascade reached one level below the campaign events of a deleted contact.
+     *
+     * @return void
+     */
+    public function testOptimizesATableTheCascadeReachedBelowTheContactsChildTables(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $old      = $this->fixtureHelper->createAnonymousContact($this->fixtureHelper->daysAgo(400));
+        $campaign = $this->fixtureHelper->createCampaign('Anonymous Campaign');
+        $event    = $this->fixtureHelper->createCampaignEvent($campaign);
+        $log      = $this->fixtureHelper->createCampaignLeadEventLog($old, $campaign, $event, $this->fixtureHelper->daysAgo(5));
+
+        $this->fixtureHelper->createFailedCampaignEvent($log);
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'           => 30,
+            '--anonymous-contacts' => true,
+            '--batch-size'         => 1,
+            '--optimize-tables'    => true,
+        ]);
+
+        $this->em->clear();
+
+        $output = $commandTester->getDisplay();
+        $this->assertNull($this->em->getRepository(Lead::class)->find($old->getId()));
+        $this->assertStringContainsString('With the contacts, the cascade removed 1 campaign_lead_event_log and 1 campaign_lead_event_failed_log rows.', $output);
+        $this->assertStringContainsString('Optimized the 3 tables the run changed: '.MAUTIC_TABLE_PREFIX.'leads, '.MAUTIC_TABLE_PREFIX.'campaign_lead_event_log, '.MAUTIC_TABLE_PREFIX.'campaign_lead_event_failed_log.', $output);
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
      * Returns a run with the archive and one without it.
      *
      * @return \Generator<string, array{bool}>

@@ -26,6 +26,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
     private const PAGE_HITS     = 'DELETE LOW_PRIORITY prefix_table_page_hits FROM prefix_table_page_hits WHERE date_hit < DATE_SUB(NOW(),INTERVAL :daysOld DAY)';
     private const TOKENS        = 'UPDATE LOW_PRIORITY prefix_table_email_stats SET tokens = NULL WHERE date_sent < DATE_SUB(NOW(),INTERVAL :daysOld DAY) AND tokens IS NOT NULL';
     private const COUNT_HITS    = 'SELECT COUNT(1) as cnt FROM prefix_table_page_hits WHERE date_hit < DATE_SUB(NOW(),INTERVAL :daysOld DAY)';
+    private const BATCH_HITS    = 'prefix_table_page_hits WHERE prefix_table_page_hits.id IN (:batchIds)';
     private const OPTIMIZE      = 'OPTIMIZE TABLE `prefix_table_leads`, `prefix_table_page_hits`';
     private const OPTIMIZE_HITS = 'OPTIMIZE TABLE `prefix_table_page_hits`';
 
@@ -44,7 +45,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup = $this->cleanupOn($connection);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::LEAD_EVENTS => true, EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
 
-        $this->assertSame(['page_hits'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_page_hits'], $cleanup->changedTables());
     }
 
     /**
@@ -61,7 +62,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup = $this->cleanupOn($connection);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::EMAIL_STATS_TOKENS => true], $this->scriptedOutput(false));
 
-        $this->assertSame(['email_stats'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_email_stats'], $cleanup->changedTables());
     }
 
     /**
@@ -113,14 +114,18 @@ final class EventLogCleanupChangedTablesTest extends TestCase
     public function testListsTheTablesACountedBatchCascadeReached(): void
     {
         $range      = ['daysOld' => 4, 'fromId' => 3, 'toId' => 3];
+        $batchIds   = ['batchIds' => [3]];
         $connection = $this->scriptedConnection([
             ['query', 'SELECT MIN(id), MAX(id) FROM prefix_table_page_hits', [], [], [null, null]],
             self::pageHitKeys(),
+            self::keysOf('hit_details', []),
+            self::keysOf('hit_details', []),
+            self::keysOf('hit_tags', []),
             ['query', 'SELECT prefix_table_page_hits.id FROM '.self::HITS.' AND prefix_table_page_hits.id > :lastId ORDER BY prefix_table_page_hits.id LIMIT 2', ['daysOld' => 4, 'lastId' => 0], self::DAYS + ['lastId' => \PDO::PARAM_INT], ['3']],
             ['query', 'SELECT prefix_table_page_hits.id FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId ORDER BY prefix_table_page_hits.id FOR UPDATE', $range, self::RANGE_TYPES, ['3']],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE hit_id IN (:batchIds)', ['batchIds' => [3]], self::BATCH_TYPES, '1'],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE parent_hit_id IN (:batchIds)', ['batchIds' => [3]], self::BATCH_TYPES, '0'],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE hit_id IN (:batchIds)', ['batchIds' => [3]], self::BATCH_TYPES, '0'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE prefix_table_hit_details.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::BATCH_HITS.')', $batchIds, self::BATCH_TYPES, '1'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE prefix_table_hit_details.parent_hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::BATCH_HITS.')', $batchIds, self::BATCH_TYPES, '0'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE prefix_table_hit_tags.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::BATCH_HITS.')', $batchIds, self::BATCH_TYPES, '0'],
             ['query', 'DELETE LOW_PRIORITY prefix_table_page_hits FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId', $range, self::RANGE_TYPES, 1],
         ], 1, 1, 0);
 
@@ -128,7 +133,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup->setCascadeCounting(true);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false), null, 2);
 
-        $this->assertSame(['page_hits', 'hit_details'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_page_hits', 'prefix_table_hit_details'], $cleanup->changedTables());
     }
 
     /**
@@ -140,9 +145,12 @@ final class EventLogCleanupChangedTablesTest extends TestCase
     {
         $connection = $this->scriptedConnection([
             self::pageHitKeys(),
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '1'],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE parent_hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '0'],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '2'],
+            self::keysOf('hit_details', []),
+            self::keysOf('hit_details', []),
+            self::keysOf('hit_tags', []),
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE prefix_table_hit_details.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_details WHERE prefix_table_hit_details.parent_hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '0'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE prefix_table_hit_tags.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '2'],
             ['query', self::PAGE_HITS, ['daysOld' => 4], self::DAYS, 3],
         ], 1, 1, 0);
 
@@ -150,7 +158,107 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup->setCascadeCounting(true);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
 
-        $this->assertSame(['page_hits', 'hit_details', 'hit_tags'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_page_hits', 'prefix_table_hit_details', 'prefix_table_hit_tags'], $cleanup->changedTables());
+    }
+
+    /**
+     * Counts the rows a cascade removes one level further down through the column its key points at, and counts nothing below a table that lost no rows.
+     *
+     * @return void
+     */
+    public function testCountsTheCascadeBelowATableThatLostRows(): void
+    {
+        $details    = 'prefix_table_hit_details WHERE prefix_table_hit_details.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')';
+        $connection = $this->scriptedConnection([
+            self::keysOf('page_hits', [self::keyOf('hit_details', 'hit_id', 'CASCADE'), self::keyOf('hit_tags', 'hit_id', 'CASCADE')]),
+            self::keysOf('hit_details', [self::keyOf('detail_notes', 'detail_code', 'CASCADE', 'code')]),
+            self::keysOf('detail_notes', []),
+            self::keysOf('hit_tags', [self::keyOf('tag_notes', 'tag_id', 'CASCADE')]),
+            self::keysOf('tag_notes', []),
+            ['query', 'SELECT COUNT(*) FROM '.$details, ['daysOld' => 4], self::DAYS, '2'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_detail_notes WHERE prefix_table_detail_notes.detail_code IN (SELECT prefix_table_hit_details.code FROM '.$details.')', ['daysOld' => 4], self::DAYS, '3'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE prefix_table_hit_tags.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '0'],
+            ['query', self::PAGE_HITS, ['daysOld' => 4], self::DAYS, 3],
+        ], 1, 1, 0);
+
+        $cleanup = $this->cleanupOn($connection);
+        $cleanup->setCascadeCounting(true);
+        $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
+
+        $this->assertSame(['prefix_table_page_hits', 'prefix_table_hit_details', 'prefix_table_detail_notes'], $cleanup->changedTables());
+    }
+
+    /**
+     * Leaves out a key from a table already on the way down, its own table and a table two levels up included, so a loop of cascading keys ends,
+     * and still follows the keys after it.
+     *
+     * @return void
+     */
+    public function testLeavesOutAKeyThatLoopsBackUp(): void
+    {
+        $details    = 'prefix_table_hit_details WHERE prefix_table_hit_details.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')';
+        $connection = $this->scriptedConnection([
+            self::keysOf('page_hits', [self::keyOf('hit_details', 'hit_id', 'CASCADE')]),
+            self::keysOf('hit_details', [
+                self::keyOf('detail_notes', 'detail_id', 'CASCADE'),
+                self::keyOf('hit_details', 'parent_detail_id', 'CASCADE'),
+                self::keyOf('page_hits', 'first_detail_id', 'CASCADE'),
+                self::keyOf('visit_notes', 'detail_id', 'CASCADE'),
+            ]),
+            self::keysOf('detail_notes', [self::keyOf('hit_details', 'last_note_id', 'CASCADE')]),
+            self::keysOf('visit_notes', []),
+            ['query', 'SELECT COUNT(*) FROM '.$details, ['daysOld' => 4], self::DAYS, '1'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_detail_notes WHERE prefix_table_detail_notes.detail_id IN (SELECT prefix_table_hit_details.id FROM '.$details.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_visit_notes WHERE prefix_table_visit_notes.detail_id IN (SELECT prefix_table_hit_details.id FROM '.$details.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['query', self::PAGE_HITS, ['daysOld' => 4], self::DAYS, 3],
+        ], 1, 1, 0);
+
+        $cleanup = $this->cleanupOn($connection);
+        $cleanup->setCascadeCounting(true);
+        $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
+
+        $this->assertSame(['prefix_table_page_hits', 'prefix_table_hit_details', 'prefix_table_detail_notes', 'prefix_table_visit_notes'], $cleanup->changedTables());
+    }
+
+    /**
+     * Leaves out a key from another database that does not cascade, as the delete removes nothing through it.
+     *
+     * @return void
+     */
+    public function testLeavesOutAKeyFromAnotherDatabaseThatDoesNotCascade(): void
+    {
+        $connection = $this->scriptedConnection([
+            self::keysOf('page_hits', [self::keyOf('hit_notes', 'hit_id', 'RESTRICT', 'id', '0'), self::keyOf('hit_tags', 'hit_id', 'CASCADE')]),
+            self::keysOf('hit_tags', []),
+            ['query', 'SELECT COUNT(*) FROM prefix_table_hit_tags WHERE prefix_table_hit_tags.hit_id IN (SELECT prefix_table_page_hits.id FROM '.self::HITS.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['query', self::PAGE_HITS, ['daysOld' => 4], self::DAYS, 3],
+        ], 1, 1, 0);
+
+        $cleanup = $this->cleanupOn($connection);
+        $cleanup->setCascadeCounting(true);
+        $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
+
+        $this->assertSame(['prefix_table_page_hits', 'prefix_table_hit_tags'], $cleanup->changedTables());
+    }
+
+    /**
+     * Stops before the delete when a key from another database cascades, as its rows could not be counted here.
+     *
+     * @return void
+     */
+    public function testStopsOnACascadeFromAnotherDatabase(): void
+    {
+        $connection = $this->scriptedConnection([
+            self::keysOf('page_hits', [self::keyOf('hit_notes', 'hit_id', 'CASCADE', 'id', '0')]),
+        ], 1, 0, 0);
+
+        $cleanup = $this->cleanupOn($connection);
+        $cleanup->setCascadeCounting(true);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cannot work on prefix_table_page_hits, because prefix_table_hit_notes in another database points at it.');
+
+        $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false));
     }
 
     /**
@@ -160,13 +268,14 @@ final class EventLogCleanupChangedTablesTest extends TestCase
      */
     public function testListsATableOnceWhenItsRowsWentDirectlyAndThroughACascade(): void
     {
-        $key        = static fn (string $table): array => ['child_table' => 'prefix_table_'.$table, 'child_column' => 'stat_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1'];
         $connection = $this->scriptedConnection([
-            ['query', self::KEYS_SQL, ['table' => 'prefix_table_email_stats_devices'], ['table' => \PDO::PARAM_STR], []],
+            self::keysOf('email_stats_devices', []),
             ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats_devices FROM '.self::DEVICES, ['daysOld' => 4], self::DAYS, 2],
-            ['query', self::KEYS_SQL, ['table' => 'prefix_table_email_stats'], ['table' => \PDO::PARAM_STR], [$key('email_stats_devices'), $key('email_stats_notes')]],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_devices WHERE stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
-            ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_notes WHERE stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
+            self::keysOf('email_stats', [self::keyOf('email_stats_devices', 'stat_id', 'CASCADE'), self::keyOf('email_stats_notes', 'stat_id', 'CASCADE')]),
+            self::keysOf('email_stats_devices', []),
+            self::keysOf('email_stats_notes', []),
+            ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_devices WHERE prefix_table_email_stats_devices.stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_notes WHERE prefix_table_email_stats_notes.stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
             ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats FROM '.self::STATS, ['daysOld' => 4], self::DAYS, 3],
         ], 1, 1, 0);
 
@@ -174,7 +283,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup->setCascadeCounting(true);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::EMAIL_STATS => true], $this->scriptedOutput(false));
 
-        $this->assertSame(['email_stats', 'email_stats_devices', 'email_stats_notes'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_email_stats', 'prefix_table_email_stats_devices', 'prefix_table_email_stats_notes'], $cleanup->changedTables());
     }
 
     /**
@@ -194,7 +303,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
         $cleanup = $this->cleanupOn($connection);
         $cleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false), null, 2);
 
-        $this->assertSame(['page_hits'], $cleanup->changedTables());
+        $this->assertSame(['prefix_table_page_hits'], $cleanup->changedTables());
     }
 
     /**
@@ -204,18 +313,45 @@ final class EventLogCleanupChangedTablesTest extends TestCase
      */
     private static function pageHitKeys(): array
     {
-        $key = static fn (string $table, string $column, string $rule): array => ['child_table' => 'prefix_table_'.$table, 'child_column' => $column, 'referenced_column' => 'id', 'delete_rule' => $rule, 'same_schema' => '1'];
-
-        return ['query', self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], ['table' => \PDO::PARAM_STR], [
-            $key('hit_details', 'hit_id', 'CASCADE'),
-            $key('hit_details', 'parent_hit_id', 'CASCADE'),
-            $key('hit_refs', 'hit_id', 'SET NULL'),
-            $key('hit_tags', 'hit_id', 'CASCADE'),
-        ]];
+        return self::keysOf('page_hits', [
+            self::keyOf('hit_details', 'hit_id', 'CASCADE'),
+            self::keyOf('hit_details', 'parent_hit_id', 'CASCADE'),
+            self::keyOf('hit_refs', 'hit_id', 'SET NULL'),
+            self::keyOf('hit_tags', 'hit_id', 'CASCADE'),
+        ]);
     }
 
     /**
-     * Optimizes the given tables in one statement with the table prefix, reads its whole answer, and prints the statement when verbose.
+     * Returns the read of the foreign keys that point at a table.
+     *
+     * @param string                      $table the table pointed at, without the prefix
+     * @param list<array<string, string>> $keys  the rows of the keys query
+     *
+     * @return array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed} the call
+     */
+    private static function keysOf(string $table, array $keys): array
+    {
+        return ['query', self::KEYS_SQL, ['table' => 'prefix_table_'.$table], ['table' => \PDO::PARAM_STR], $keys];
+    }
+
+    /**
+     * Returns one row of the keys query.
+     *
+     * @param string $table      the table that points, without the prefix
+     * @param string $column     its column that points
+     * @param string $rule       what a delete does to its rows
+     * @param string $referenced the column it points at
+     * @param string $sameSchema 1 when the table is in the same database, 0 when not
+     *
+     * @return array<string, string> the row
+     */
+    private static function keyOf(string $table, string $column, string $rule, string $referenced = 'id', string $sameSchema = '1'): array
+    {
+        return ['child_table' => 'prefix_table_'.$table, 'child_column' => $column, 'referenced_column' => $referenced, 'delete_rule' => $rule, 'same_schema' => $sameSchema];
+    }
+
+    /**
+     * Optimizes the given tables in one statement under the names given, reads its whole answer, and prints the statement when verbose.
      *
      * @return void
      */
@@ -227,7 +363,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
 
         $this->assertSame(
             'Optimized the 2 tables the run changed: prefix_table_leads, prefix_table_page_hits.',
-            $this->cleanupOn($connection)->optimizeTables(['leads', 'page_hits'], $this->scriptedOutput(true))
+            $this->cleanupOn($connection)->optimizeTables(['prefix_table_leads', 'prefix_table_page_hits'], $this->scriptedOutput(true))
         );
         $this->assertSame(['line: '.self::OPTIMIZE, 'query: '.self::OPTIMIZE], $this->events);
     }
@@ -245,7 +381,7 @@ final class EventLogCleanupChangedTablesTest extends TestCase
 
         $this->assertSame(
             'Optimized the table the run changed: prefix_table_page_hits.',
-            $this->cleanupOn($connection)->optimizeTables(['page_hits'], $this->scriptedOutput(false))
+            $this->cleanupOn($connection)->optimizeTables(['prefix_table_page_hits'], $this->scriptedOutput(false))
         );
         $this->assertSame(['query: '.self::OPTIMIZE_HITS], $this->events);
     }
@@ -283,6 +419,6 @@ final class EventLogCleanupChangedTablesTest extends TestCase
 
         $this->expectExceptionObject($error);
 
-        $this->cleanupOn($connection, true, $logger)->optimizeTables(['leads', 'page_hits'], $this->scriptedOutput(false));
+        $this->cleanupOn($connection, true, $logger)->optimizeTables(['prefix_table_leads', 'prefix_table_page_hits'], $this->scriptedOutput(false));
     }
 }
