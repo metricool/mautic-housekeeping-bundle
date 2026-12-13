@@ -50,7 +50,11 @@ final class EventLogCleanupCommandOptionHelpTest extends TestCase
         ];
         yield '--ip-addresses' => [
             'ip-addresses',
-            'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a housekeeping_archive_<table> table points at it. Any other table with the same column stops the run. The newest 1000000 IDs are never touched. Needs --batch-size. Not part of the default cleanup. --days-old has no effect on it.',
+            'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a housekeeping_archive_<table> table points at it. Any other table with the same column stops the run. The newest 1000000 IDs are never touched. Needs --batch-size. --days-old has no effect on it.',
+        ];
+        yield '--optimize-tables' => [
+            'optimize-tables',
+            'After the cleanup, optimize the tables it changed, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.',
         ];
         yield '--ip-slice' => [
             'ip-slice',

@@ -16,6 +16,10 @@ final class EventLogCleanupCommandFlowTest extends TestCase
 {
     private const COMBINATION = 'The combination of "-t" flag with either "-m" flag or "-c" flag or "-l" flag is not supported/possible. You can only combine the "-t" flag with "-d" flag and/or "-r" flag.';
 
+    private const NO_CLEANUP = 'Name at least one cleanup: --campaign-lead, --cmp-id, --lead, --lead-object, --email-stats, --email-stats-tokens, --page-hits, --anonymous-contacts or --ip-addresses.';
+
+    private const OPTIMIZE_ALONE = '--optimize-tables needs a cleanup option, because it optimizes only the tables that the cleanup changes.';
+
     /**
      * @var list<string>
      */
@@ -114,47 +118,39 @@ final class EventLogCleanupCommandFlowTest extends TestCase
     }
 
     /**
-     * Runs the default cleanup when no cleanup option is given.
+     * Runs and optimizes nothing and stops with exit code 1 when no cleanup option is given, with its own error when --optimize-tables is the only one.
+     *
+     * @dataProvider noCleanupProvider
+     *
+     * @param array<string, mixed> $options the options given
+     * @param string               $display what the command prints
      *
      * @return void
      */
-    public function testRunsTheDefaultCleanupWithNoCleanupOption(): void
-    {
-        $cleanup = $this->createMock(EventLogCleanup::class);
-        $cleanup->expects($this->once())
-            ->method('deleteEventLogEntries')
-            ->with(365, null, false, [
-                EventLogCleanup::CAMPAIGN_LEAD_EVENTS => true,
-                EventLogCleanup::LEAD_EVENTS          => true,
-                EventLogCleanup::EMAIL_STATS          => true,
-                EventLogCleanup::EMAIL_STATS_TOKENS   => false,
-                EventLogCleanup::PAGE_HITS            => true,
-                EventLogCleanup::ANONYMOUS_CONTACTS   => false,
-                EventLogCleanup::IP_ADDRESSES         => false,
-            ], $this->isInstanceOf(OutputInterface::class), null, null, null, false)
-            ->willReturn('done');
-
-        $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
-
-        $this->assertSame(0, $tester->execute([]));
-        $this->assertSame('done', trim($tester->getDisplay()));
-    }
-
-    /**
-     * Only optimizes when the optimization is the only option, so nothing is deleted.
-     *
-     * @return void
-     */
-    public function testOnlyOptimizesWhenItIsTheOnlyOption(): void
+    #[DataProvider('noCleanupProvider')]
+    public function testRejectsARunWithNoCleanupOption(array $options, string $display): void
     {
         $cleanup = $this->createMock(EventLogCleanup::class);
         $cleanup->expects($this->never())->method('deleteEventLogEntries');
-        $cleanup->expects($this->once())->method('optimizeTables')->willReturn('All tables have been optimized.');
+        $cleanup->expects($this->never())->method('optimizeTables');
 
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
-        $this->assertSame(0, $tester->execute(['--optimize-tables' => true]));
-        $this->assertSame('All tables have been optimized.', trim($tester->getDisplay()));
+        $this->assertSame(1, $tester->execute($options));
+        $this->assertSame($display, trim($tester->getDisplay()));
+    }
+
+    /**
+     * Returns options that name no cleanup, each with what the command prints for them.
+     *
+     * @return \Generator<string, array{array<string, mixed>, string}>
+     */
+    public static function noCleanupProvider(): \Generator
+    {
+        yield 'no option' => [[], self::NO_CLEANUP];
+        yield 'only the age, the batch size and a dry run' => [['--days-old' => '30', '--batch-size' => '5', '--dry-run' => true], self::NO_CLEANUP];
+        yield 'only the optimization' => [['--optimize-tables' => true], self::OPTIMIZE_ALONE];
+        yield 'the optimization on a dry run' => [['--optimize-tables' => true, '--dry-run' => true], self::OPTIMIZE_ALONE];
     }
 
     /**
@@ -180,20 +176,24 @@ final class EventLogCleanupCommandFlowTest extends TestCase
     }
 
     /**
-     * Prints the message of a run with the plugin off and optimizes anyway, but a dry run never optimizes.
+     * Prints the run's message, then optimizes the tables the run changed, but a dry run never optimizes.
      *
      * @return void
      */
-    public function testOptimizesAfterAnyRunButADryRun(): void
+    public function testOptimizesTheChangedTablesAfterAnyRunButADryRun(): void
     {
         $cleanup = $this->createMock(EventLogCleanup::class);
-        $cleanup->method('deleteEventLogEntries')->willReturn('Mautic Housekeeping is currently not enabled.');
-        $cleanup->expects($this->once())->method('optimizeTables')->willReturn('All tables have been optimized.');
+        $cleanup->method('deleteEventLogEntries')->willReturn('done');
+        $cleanup->method('changedTables')->willReturn(['page_hits']);
+        $cleanup->expects($this->once())
+            ->method('optimizeTables')
+            ->with(['page_hits'], $this->isInstanceOf(OutputInterface::class))
+            ->willReturn('Optimized the table the run changed: page_hits.');
 
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
         $this->assertSame(0, $tester->execute(['--page-hits' => true, '--optimize-tables' => true]));
-        $this->assertSame("Mautic Housekeeping is currently not enabled.\nAll tables have been optimized.", trim($tester->getDisplay()));
+        $this->assertSame("done\nOptimized the table the run changed: page_hits.", trim($tester->getDisplay()));
         $this->assertSame(0, $tester->execute(['--page-hits' => true, '--optimize-tables' => true, '--dry-run' => true]));
     }
 
@@ -214,12 +214,13 @@ final class EventLogCleanupCommandFlowTest extends TestCase
         $this->assertSame('Deletion of Log Rows failed because of database error: Lost connection', trim($tester->getDisplay()));
 
         $optimizing = $this->createMock(EventLogCleanup::class);
+        $optimizing->method('deleteEventLogEntries')->willReturn('done');
         $optimizing->method('optimizeTables')->willThrowException(new \RuntimeException('Lost connection'));
 
         $tester = new CommandTester(new EventLogCleanupCommand($optimizing));
 
-        $this->assertSame(1, $tester->execute(['--optimize-tables' => true]));
-        $this->assertSame('Table optimization failed: Lost connection', trim($tester->getDisplay()));
+        $this->assertSame(1, $tester->execute(['--page-hits' => true, '--optimize-tables' => true]));
+        $this->assertSame("done\nTable optimization failed: Lost connection", trim($tester->getDisplay()));
     }
 
     /**
@@ -314,7 +315,7 @@ final class EventLogCleanupCommandFlowTest extends TestCase
         $cleanup->method('optimizeTables')->willReturnCallback(function (): string {
             $this->calls[] = 'optimizeTables';
 
-            return 'All tables have been optimized.';
+            return 'Optimized the table the run changed: email_stats.';
         });
 
         return $cleanup;

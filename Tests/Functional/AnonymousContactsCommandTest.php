@@ -232,11 +232,38 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
     }
 
     /**
-     * Leaves old anonymous contacts alone when the cleanup runs without the anonymous contacts option.
+     * Optimizes the contacts table and each table their cascade reached, after the run that deleted them.
      *
      * @return void
      */
-    public function testIsNotPartOfTheDefaultCleanup(): void
+    public function testOptimizesTheContactsAndTheTablesTheirCascadeReached(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+
+        $old     = $this->fixtureHelper->createAnonymousContact($this->fixtureHelper->daysAgo(400));
+        $segment = $this->fixtureHelper->createSegment('anonymous-optimize');
+
+        $this->fixtureHelper->addContactToSegment($old, $segment);
+        $this->fixtureHelper->createLeadEventLog($old, $this->fixtureHelper->daysAgo(5));
+
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--days-old'           => 30,
+            '--anonymous-contacts' => true,
+            '--batch-size'         => 1,
+            '--archive'            => true,
+            '--optimize-tables'    => true,
+        ]);
+
+        $this->assertStringContainsString('Optimized the 3 tables the run changed: '.MAUTIC_TABLE_PREFIX.'leads, '.MAUTIC_TABLE_PREFIX.'lead_event_log, '.MAUTIC_TABLE_PREFIX.'lead_lists_leads.', $commandTester->getDisplay());
+        $this->assertSame(0, $commandTester->getStatusCode());
+    }
+
+    /**
+     * Leaves old anonymous contacts alone when the run names another cleanup.
+     *
+     * @return void
+     */
+    public function testIsLeftAloneByTheOtherCleanups(): void
     {
         $this->fixtureHelper->enablePlugin();
 
@@ -244,6 +271,7 @@ final class AnonymousContactsCommandTest extends MauticMysqlTestCase
 
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old' => 30,
+            '--lead'     => true,
         ]);
 
         $this->em->clear();

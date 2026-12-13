@@ -39,6 +39,7 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
     {
         $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
             '--days-old' => 30,
+            '--lead'     => true,
         ]);
 
         $output = $commandTester->getDisplay();
@@ -46,11 +47,11 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
-     * Cleans every table except email stat tokens when no table option is given, keeping the contact's last campaign event log.
+     * Cleans every event table except email stat tokens when the four event cleanups run together, keeping the contact's last campaign event log.
      *
      * @return void
      */
-    public function testDefaultBehaviorCleansAllTablesExceptTokens(): void
+    public function testTheEventCleanupsTogetherCleanEveryTableExceptTokens(): void
     {
         $this->fixtureHelper->enablePlugin();
 
@@ -82,7 +83,12 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $stat  = $this->fixtureHelper->createEmailStat($contact, $email, $oldDate, ['token1' => 'value1']);
         $this->fixtureHelper->createEmailStatDevice($stat, $oldDate);
 
-        $commandTester = $this->testSymfonyCommand('mautic:housekeeping');
+        $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+            '--campaign-lead' => true,
+            '--lead'          => true,
+            '--email-stats'   => true,
+            '--page-hits'     => true,
+        ]);
 
         $this->em->clear();
 
@@ -942,34 +948,6 @@ final class EventLogCleanupCommandTest extends MauticMysqlTestCase
         $hitIds = array_map(static fn (Hit $hit): int => (int) $hit->getId(), $hits);
         $this->assertContains((int) $excludedHit->getId(), $hitIds);
         $this->assertContains((int) $recentHit->getId(), $hitIds);
-    }
-
-    /**
-     * Keeps the page hits of an email given in --exclude-emails when no table option is given.
-     *
-     * @return void
-     */
-    public function testExcludeEmailsPreservesPageHitsInDefaultCleanup(): void
-    {
-        $this->fixtureHelper->enablePlugin();
-
-        $contact = $this->fixtureHelper->createContact('exclude-hits-default@test.com');
-        $oldDate = $this->fixtureHelper->daysAgo(400);
-
-        $excludedEmail = $this->fixtureHelper->createEmail('Excluded Default Hits Email', true);
-
-        $excludedHit = $this->fixtureHelper->createPageHit($contact, $oldDate, $excludedEmail);
-        $this->fixtureHelper->createPageHit($contact, $oldDate);
-
-        $this->testSymfonyCommand('mautic:housekeeping', [
-            '--exclude-emails' => (string) $excludedEmail->getId(),
-        ]);
-
-        $this->em->clear();
-
-        $hits = $this->em->getRepository(Hit::class)->findBy(['lead' => $contact->getId()]);
-        $this->assertCount(1, $hits);
-        $this->assertEquals($excludedHit->getId(), $hits[0]->getId());
     }
 
     /**

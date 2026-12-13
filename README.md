@@ -36,9 +36,9 @@ Command to delete lead_event_log table entries, campaign_lead_event_log table en
 Important: If referenced email is ever switched back to published, the contacts will get the email again.
 
 ```
-bin/console mautic:housekeeping
+bin/console mautic:housekeeping --page-hits
 ```
-By default, entries older than 365 days are deleted from the CampaignLeadEventLog, LeadEventLog, EmailStats (only email_stats entries that referenced emails entry is currently not published), EmailStatsDevices and PageHit tables.
+Name at least one cleanup option from the list below. A run with none stops with an error and deletes nothing. Entries older than 365 days are deleted unless `--days-old` says otherwise.
 
 ### Parameter
 ```
@@ -47,7 +47,7 @@ By default, entries older than 365 days are deleted from the CampaignLeadEventLo
     | --batch-size              | Process this many rows at a time, each batch committed on its own, instead of one large transaction. Off by default.
     | --max-rows                | Stop the run once it has deleted or changed this many rows in all. Needs --batch-size. Rows removed through a foreign key cascade are not counted, and neither are the segment links that --unlink-segments removes. Off by default.
     | --archive                 | Copy every row the run deletes or changes, and the rows a foreign key cascade removes with them, to a housekeeping_archive_<table> table in the same transaction. Needs --batch-size. Off by default.
--0  | --optimize-tables         | Runs OPTIMIZE TABLE on all Mautic tables. 
+-o  | --optimize-tables         | After the cleanup, runs OPTIMIZE TABLE on the tables it changed, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.
 -i  | --cmp-id                  | Delete only data for a specific campaign ID from campaign_lead_event_log
 -c  | --campaign-lead           | Only entries from the campaign_lead_event_log table will be deleted
 -m  | --email-stats             | Only entries from the email_stats table where the referenced email entry is currently not published and from the email_stats_devices table will be deleted.
@@ -58,8 +58,8 @@ By default, entries older than 365 days are deleted from the CampaignLeadEventLo
     | --exclude-emails          | Exclude specific email IDs from event log cleanup. Accepts comma-separated list of email IDs (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits. The rows of no email are still cleaned.
     | --exclude-segment-emails  | Also exclude every email that a segment filter names, read from all segments when the run starts. Add more filter fields whose values are email IDs, comma-separated (e.g., --exclude-segment-emails=plugin_email_clicked). Works with --email-stats, --email-stats-tokens and --page-hits. Off by default.
     | --unlink-segments         | With --email-stats, remove the segments of each email whose rows are deleted, so it cannot be sent again to the same contacts. Needs --batch-size. Off by default.
-    | --anonymous-contacts      | Delete the contacts that were never identified and never active, added more than --days-old days ago. Needs --batch-size. Not part of the default cleanup.
-    | --ip-addresses            | Delete the rows of ip_addresses that no other table uses. Needs --batch-size. Not part of the default cleanup.
+    | --anonymous-contacts      | Delete the contacts that were never identified and never active, added more than --days-old days ago. Needs --batch-size.
+    | --ip-addresses            | Delete the rows of ip_addresses that no other table uses. Needs --batch-size.
     | --ip-slice                | With --ip-addresses, check only slice N of M of the IDs, for example 5/31. Off by default.
 ```
 
@@ -153,7 +153,7 @@ bin/console mautic:housekeeping --anonymous-contacts --days-old=180 --batch-size
 ```
 
 ### Unused IP addresses
-`--ip-addresses` deletes the rows of `ip_addresses` that no other table uses. It is not part of the default cleanup. `--days-old` has no effect on it, because the table has no date column. It needs `--batch-size`, and MySQL 8.0 or MariaDB 10.6 or newer. If binary logging is on, `binlog_format` must be `ROW` or `MIXED`, because each batch runs at READ COMMITTED.
+`--ip-addresses` deletes the rows of `ip_addresses` that no other table uses. `--days-old` has no effect on it, because the table has no date column. It needs `--batch-size`, and MySQL 8.0 or MariaDB 10.6 or newer. If binary logging is on, `binlog_format` must be `ROW` or `MIXED`, because each batch runs at READ COMMITTED.
 
 An address counts as used when one of these tables points at it:
 - Any table with a foreign key to `ip_addresses`, whatever the key does on delete. The command reads the keys each time it starts, so tables that Mautic or a plugin add later count too.
@@ -172,7 +172,7 @@ How a run works:
 - If a foreign key to `ip_addresses`, or a table with the same column, is added or dropped during the run, the run stops with an error. Batches already done stay done. Run it again.
 - With `--archive`, each deleted address is copied to `housekeeping_archive_ip_addresses` in the same transaction. To put one back, copy its row from there into `ip_addresses`. New addresses never reuse those IDs.
 - Do not also run Mautic's `mautic:unusedip:delete`. It does not know about the archive tables.
-- Deleted rows free space inside the table, but the database file does not shrink. Do not run `--optimize-tables` to get it back, because it rebuilds every table.
+- Deleted rows free space inside the table, but the database file does not shrink. `--optimize-tables` gives the space back by rebuilding the tables the run changed. A rebuild of a large table takes a long time and needs free disk the size of that table.
 
 One slice a night:
 Checking every address of a large table can take hours. `--ip-slice=N/M` checks one slice instead. The IDs are cut into blocks of 100000. Slice N takes block N, then every Mth block after it. Run a different N each night, and the whole table is checked every M nights:

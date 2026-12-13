@@ -225,6 +225,13 @@ class EventLogCleanup
     private array $cascadeRows = [];
 
     /**
+     * The tables, without the prefix, whose rows the last run deleted or changed.
+     *
+     * @var list<string>
+     */
+    private array $changedTables = [];
+
+    /**
      * The rows that point at rows the cascade of the anonymous contacts cleanup would remove, for each table without the prefix, counted on a dry run.
      *
      * @var array<string, int>
@@ -398,6 +405,8 @@ class EventLogCleanup
      */
     public function deleteEventLogEntries(int $daysOld, ?int $campaignId, bool $dryRun, array $operations, OutputInterface $output, ?array $excludeEmailIds = null, ?int $batchSize = null, ?int $maxRows = null, bool $archive = false): string
     {
+        $this->changedTables = [];
+
         if (!$this->config->isPublished()) {
             return 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
         }
@@ -424,6 +433,10 @@ class EventLogCleanup
         if ($ipAddresses) {
             $operations[self::IP_ADDRESSES] = true;
             $result[self::IP_ADDRESSES]     = 0 === $this->rowsLeft ? 0 : $this->cleanIpAddresses($dryRun, $batchSize ?? 0, $output);
+        }
+
+        if (!$dryRun) {
+            $this->changedTables = $this->changedTablesOf($result);
         }
 
         return $this->runMessage($operations, $result, $dryRun, $unlinkSegments, $maxRows).$this->ipMessage;
@@ -2543,50 +2556,64 @@ class EventLogCleanup
     }
 
     /**
-     * Optimizes every table of the database in one statement, and logs a failure before it throws it on.
+     * Lists the tables whose rows the last run deleted or changed, without the prefix. A dry run, a disabled plugin and a run that found nothing list none.
      *
+     * @return list<string> the table names, in the order the run changed them
+     */
+    public function changedTables(): array
+    {
+        return $this->changedTables;
+    }
+
+    /**
+     * Optimizes the given tables in one statement, and logs a failure before it throws it on.
+     *
+     * @param list<string>    $tables the table names without the prefix
      * @param OutputInterface $output prints the statement when verbose
      *
      * @return string what was optimized
      */
-    public function optimizeTables(OutputInterface $output): string
+    public function optimizeTables(array $tables, OutputInterface $output): string
     {
-        try {
-            $tables = $this->getAllTables();
-
-            if ([] === $tables) {
-                return 'No tables found to optimize.';
-            }
-
-            $tableList = '`'.implode('`, `', $tables).'`';
-            $sql       = "OPTIMIZE TABLE {$tableList}";
-
-            if ($output->isVerbose()) {
-                $output->writeln('Optimizing '.count($tables).' tables...');
-                $output->writeln($sql);
-            }
-
-            $statement = $this->connection->executeQuery($sql);
-            $results   = $statement->fetchAllAssociative();
-
-            return 'All tables have been optimized.';
-        } catch (\Throwable $e) {
-            $errorMsg = 'Table optimization failed: '.$e->getMessage();
-            $this->logger->error($errorMsg);
-            throw $e;
+        if ([] === $tables) {
+            return 'The run changed no table, so none was optimized.';
         }
+
+        $prefixedTables = array_map(fn (string $table): string => $this->dbPrefix.$table, $tables);
+        $sql            = 'OPTIMIZE TABLE `'.implode('`, `', $prefixedTables).'`';
+
+        if ($output->isVerbose()) {
+            $output->writeln($sql);
+        }
+
+        try {
+            $this->connection->executeQuery($sql)->fetchAllAssociative();
+        } catch (\Throwable $throwable) {
+            $this->logger->error('Table optimization failed: '.$throwable->getMessage());
+
+            throw $throwable;
+        }
+
+        return 'Optimized the '.(1 === count($prefixedTables) ? 'table' : count($prefixedTables).' tables').' the run changed: '.implode(', ', $prefixedTables).'.';
     }
 
     /**
-     * Lists every table of the database.
+     * Lists the tables whose rows a run deleted or changed, without the prefix: the table of each operation with rows, email_stats for the tokens, and each table the contact cascade reached.
      *
-     * @return list<string> the table names
+     * @param array<string, int> $result the rows each operation deleted or changed
+     *
+     * @return list<string> the table names, each once, in the order the run changed them
      */
-    private function getAllTables(): array
+    private function changedTablesOf(array $result): array
     {
-        $sql       = 'SHOW TABLES';
-        $statement = $this->connection->executeQuery($sql);
+        $tables = [];
 
-        return DatabaseValue::toTextList($statement->fetchFirstColumn());
+        foreach ($result as $operation => $rows) {
+            if ($rows > 0) {
+                $tables[] = self::EMAIL_STATS_TOKENS === $operation ? self::EMAIL_STATS : $operation;
+            }
+        }
+
+        return array_values(array_unique([...$tables, ...array_keys($this->cascadeRows)]));
     }
 }
