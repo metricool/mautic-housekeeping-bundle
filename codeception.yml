@@ -18,3 +18,4 @@ suites:
                     - MauticPlugin\HousekeepingBundle\Tests\Features\EmailContext
                     - MauticPlugin\HousekeepingBundle\Tests\Features\IpAddressContext
                     - MauticPlugin\HousekeepingBundle\Tests\Features\CommandContext
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\ReopenContext

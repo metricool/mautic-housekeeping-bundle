@@ -6,6 +6,7 @@ use Mautic\CoreBundle\DependencyInjection\MauticCoreExtension;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
 use MauticPlugin\HousekeepingBundle\Integration\Support\ConfigSupport;
+use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 
@@ -33,6 +34,9 @@ return static function (ContainerConfigurator $configurator): void {
         ->tag('mautic.config_integration');
 
     $services->alias('mautic.integration.housekeeping', HousekeepingIntegration::class);
+
+    $services->get(EmailReopenGuard::class)
+        ->arg('$tablePrefix', '%mautic.db_table_prefix%');
 
     $services->set(EventLogCleanup::class)
         ->autowire(false)

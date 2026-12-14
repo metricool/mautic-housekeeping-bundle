@@ -6,6 +6,7 @@
             "DTO",
             "DependencyInjection",
             "EventListener",
+            "Form",
             "Integration",
             "Migrations",
             "Service"
