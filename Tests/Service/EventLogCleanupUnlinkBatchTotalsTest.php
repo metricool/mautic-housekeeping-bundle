@@ -41,12 +41,12 @@ final class EventLogCleanupUnlinkBatchTotalsTest extends TestCase
             ...self::batchLockCalls(5, 6, ['5', '6'], 7),
             self::linkLockCall(7, ['7', '7']),
             ...self::linkMoveCalls(7, 2, 2),
-            self::statsDeleteCall(5, 6, 2),
+            ...self::statsWriteCalls([5, 6], 2),
             self::batchSelectCall(6, ['9']),
             ...self::batchLockCalls(9, 9, ['9'], 8),
             self::linkLockCall(8, ['8', '8', '8']),
             ...self::linkMoveCalls(8, 3, 3),
-            self::statsDeleteCall(9, 9, 1),
+            ...self::statsWriteCalls([9], 1),
         ], 2, 2, 0);
 
         $this->assertSame(
@@ -67,7 +67,7 @@ final class EventLogCleanupUnlinkBatchTotalsTest extends TestCase
             self::batchSelectCall(0, ['5']),
             ...self::batchLockCalls(5, 5, ['5'], 7),
             self::linkLockCall(7, []),
-            self::statsDeleteCall(5, 5, 1),
+            ...self::statsWriteCalls([5], 1),
         ], 1, 1, 0);
 
         $this->assertSame(
@@ -175,17 +175,19 @@ final class EventLogCleanupUnlinkBatchTotalsTest extends TestCase
     }
 
     /**
-     * Returns the delete of a batch's email_stats rows.
+     * Returns the record of the batch's emails as cleaned, then the delete of its email_stats rows.
      *
-     * @param int $fromId      the first ID of the batch
-     * @param int $toId        the last ID of the batch
-     * @param int $deletedRows the rows the delete reports
+     * @param non-empty-list<int> $batchIds    the IDs of the batch's locked rows, in ascending order
+     * @param int                 $deletedRows the rows the delete reports
      *
-     * @return array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed} the call
+     * @return list<array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed}> the calls
      */
-    private static function statsDeleteCall(int $fromId, int $toId, int $deletedRows): array
+    private static function statsWriteCalls(array $batchIds, int $deletedRows): array
     {
-        return ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats FROM '.self::BATCH_ROWS, self::batchParamsOf($fromId, $toId), self::RANGE_TYPES, $deletedRows];
+        return [
+            ['statement', 'INSERT IGNORE INTO prefix_table_housekeeping_cleaned_emails (email_id, date_added) SELECT DISTINCT prefix_table_email_stats.email_id, UTC_TIMESTAMP() FROM prefix_table_email_stats WHERE prefix_table_email_stats.id IN (:batchIds) AND prefix_table_email_stats.email_id IS NOT NULL', ['batchIds' => $batchIds], ['batchIds' => ArrayParameterType::INTEGER], count($batchIds)],
+            ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats FROM '.self::BATCH_ROWS, self::batchParamsOf($batchIds[0], $batchIds[count($batchIds) - 1]), self::RANGE_TYPES, $deletedRows],
+        ];
     }
 
     /**

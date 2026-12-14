@@ -7,6 +7,7 @@ namespace MauticPlugin\HousekeepingBundle\Service;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\RetryableException;
+use MauticPlugin\HousekeepingBundle\Entity\CleanedEmail;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -17,7 +18,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  * @phpstan-type ArchiveChild array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}
  * @phpstan-type ArchivePlan array{copy: string, children: list<ArchiveChild>}
  * @phpstan-type CascadeChild array{table: string, column: string, referenced: string, parent: int}
- * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, cascades: list<CascadeChild>}
+ * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, record: string|null, cascades: list<CascadeChild>}
  * @phpstan-type AddressUsers array{keys: list<string>, columns: list<string>, users: list<string>}
  * @phpstan-type IpStatements array{table: string, lock: string, check: string, copy: string|null, delete: string}
  * @phpstan-type IpScan array{select: string, count: string, batchSize: int, statements: IpStatements, found: AddressUsers}
@@ -739,6 +740,10 @@ class EventLogCleanup
                 if ($this->isCascadeCounted) {
                     $this->recordCascades($operation, $this->cascadeRowCountsOf($this->cascadeChildrenOf($table), $table, $rows, $this->params[$operation], $this->types[$operation]));
                 }
+
+                if (self::EMAIL_STATS === $operation) {
+                    $this->connection->executeStatement($this->cleanedEmailsInsert($rows, $table), $this->params[$operation], $this->types[$operation]);
+                }
             }
 
             $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
@@ -988,6 +993,7 @@ class EventLogCleanup
             'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
             'archive'  => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
             'emails'   => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'record'   => self::EMAIL_STATS === $operation ? $this->cleanedEmailsInsert($table.' WHERE '.$table.'.id IN (:batchIds)', $table) : null,
             'cascades' => [],
         ];
 
@@ -1251,6 +1257,11 @@ class EventLogCleanup
                 $batchRows   = $statements['table'].' WHERE '.$statements['table'].'.id IN (:batchIds)';
                 $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds)
                     + $this->cascadeRowCountsOf($statements['cascades'], $statements['table'], $batchRows, ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
+
+                if (null !== $statements['record']) {
+                    $this->connection->executeStatement($statements['record'], ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
+                }
+
                 $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
@@ -1466,6 +1477,20 @@ class EventLogCleanup
                 $this->cascadeRows[$name] = ($this->cascadeRows[$name] ?? 0) + $rows;
             }
         }
+    }
+
+    /**
+     * Builds the statement that records the emails of the email_stats rows a write is about to delete, so the reopen guard knows their rows went.
+     * It runs in the write's transaction, before the delete, and keeps the date an email was first recorded.
+     *
+     * @param string $rows  the rows about to be deleted, as a FROM clause with its WHERE
+     * @param string $table the email_stats table, with its prefix
+     *
+     * @return string the statement
+     */
+    private function cleanedEmailsInsert(string $rows, string $table): string
+    {
+        return 'INSERT IGNORE INTO '.$this->dbPrefix.CleanedEmail::TABLE.' (email_id, date_added) SELECT DISTINCT '.$table.'.email_id, UTC_TIMESTAMP() FROM '.$rows.' AND '.$table.'.email_id IS NOT NULL';
     }
 
     /**
