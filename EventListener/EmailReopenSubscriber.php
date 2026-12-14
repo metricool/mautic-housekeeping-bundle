@@ -54,16 +54,8 @@ class EmailReopenSubscriber implements EventSubscriberInterface
         $email   = $event->getEmail();
         $message = $this->guard->rejectionMessageOf($email, $this->guard->storedStateOf($email), $this->guard->currentStateOf($email), new \DateTimeImmutable());
 
-        if (null === $message) {
-            return;
+        if (null !== $message) {
+            throw EmailReopenGuard::rejectionOf($message, $this->rejectionClass);
         }
-
-        $rejectionClass = $this->rejectionClass;
-
-        if (is_a($rejectionClass, \Exception::class, true)) {
-            throw new $rejectionClass($message);
-        }
-
-        throw new \RuntimeException($message);
     }
 }

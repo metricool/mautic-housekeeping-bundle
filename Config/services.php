@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Mautic\CoreBundle\DependencyInjection\MauticCoreExtension;
+use MauticPlugin\HousekeepingBundle\EventListener\EmailReopenFlushListener;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
 use MauticPlugin\HousekeepingBundle\Integration\Support\ConfigSupport;
@@ -37,6 +38,9 @@ return static function (ContainerConfigurator $configurator): void {
 
     $services->get(EmailReopenGuard::class)
         ->arg('$tablePrefix', '%mautic.db_table_prefix%');
+    $services->get(EmailReopenFlushListener::class)
+        ->tag('doctrine.event_listener', ['event' => 'onFlush', 'lazy' => true])
+        ->tag('doctrine.event_listener', ['event' => 'preUpdate', 'lazy' => true]);
 
     $services->set(EventLogCleanup::class)
         ->autowire(false)

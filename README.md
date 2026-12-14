@@ -108,7 +108,9 @@ A segment email goes to the contacts in its segments who have no `email_stats` r
 While the plugin is published, Mautic rejects any change that lets a segment email send again after its rows went: publishing it, moving its end date later, or clearing its end date. The email form, the API, the publish toggle and Mautic 7's Schedule send window all show why, and say to clone the email and choose its segments instead. A clone has no rows, so it sends to everyone in its segments.
 - An email lost rows when `--email-stats` deleted some, or when it has fewer `email_stats` rows than its sent count, which covers rows deleted before this check existed. Mautic lowers the sent count when a send fails and its row goes.
 - Each run records the emails whose rows it deletes in `housekeeping_cleaned_emails`, in the same transaction as the delete.
-- Variants and translations count as one email here too: an email is rejected when any of them lost rows.
+- Variants and translations count as one email here too: an email is rejected when any of them lost rows, or when the parent a save gives it lost rows.
+- Writes that skip the email form and Mautic's email events, such as API v2, are checked when Doctrine writes them.
+- A save that overlaps a cleanup batch on the same email waits for that batch, then fails, so it cannot publish rows the batch deleted.
 - On Mautic 5, the publish toggle answers with an error page instead of a message. The email stays unpublished.
 ```
 bin/console mautic:housekeeping --email-stats --unlink-segments --days-old=365 --batch-size=5000

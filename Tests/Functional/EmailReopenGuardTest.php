@@ -9,6 +9,7 @@ use Mautic\EmailBundle\Entity\Email;
 use MauticPlugin\HousekeepingBundle\Entity\CleanedEmail;
 use MauticPlugin\HousekeepingBundle\EventListener\EmailReopenSubscriber;
 use MauticPlugin\HousekeepingBundle\Form\Extension\ScheduleSendReopenFormExtension;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
 use Symfony\Component\DomCrawler\Crawler;
@@ -155,6 +156,80 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
 
         $this->assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
         $this->assertFalse($this->reloaded($variant)->getIsPublished());
+    }
+
+    /**
+     * Rejects publishing a recorded segment email through API v2, which flushes without Mautic's email events, and leaves it unpublished.
+     *
+     * @return void
+     */
+    public function testApiV2RejectsPublishingARecordedEmail(): void
+    {
+        if (null === self::getContainer()->get('router')->getRouteCollection()->get('_api_/emails/{id}{._format}_patch')) {
+            $this->markTestSkipped('This Mautic version has no API v2 for emails.');
+        }
+
+        $this->fixtureHelper->enablePlugin();
+        $email = $this->closedSegmentEmail('Api v2', 1, 1);
+        $this->recordCleanedEmail($email);
+        $this->em->clear();
+
+        $this->client->request(Request::METHOD_PATCH, '/api/v2/emails/'.$email->getId(), [], [], ['CONTENT_TYPE' => 'application/merge-patch+json', 'HTTP_ACCEPT' => 'application/ld+json'], (string) json_encode(['isPublished' => true]));
+
+        $this->assertGreaterThanOrEqual(400, $this->client->getResponse()->getStatusCode());
+        $this->assertFalse($this->reloaded($email)->getIsPublished());
+    }
+
+    /**
+     * Rejects a flush that publishes a recorded segment email without Mautic's email model, and writes nothing.
+     *
+     * @return void
+     */
+    public function testFlushRejectsPublishingARecordedEmail(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+        $email = $this->closedSegmentEmail('Flush', 1, 1);
+        $this->recordCleanedEmail($email);
+        $email->setIsPublished(true);
+        $this->em->persist($email);
+
+        try {
+            $this->em->flush();
+            $this->fail('The flush went through.');
+        } catch (\Exception $exception) {
+            $this->assertSame($this->guardMessage(), $exception->getMessage());
+        }
+
+        $this->assertFalse($this->reloaded($email)->getIsPublished());
+    }
+
+    /**
+     * Rejects saving a new published translation of a recorded segment email through Mautic's email model, and saves nothing.
+     * A new variant needs no such check: Mautic copies its parent's publish fields to it before the save.
+     *
+     * @return void
+     */
+    public function testModelRejectsANewPublishedTranslationOfARecordedEmail(): void
+    {
+        $this->fixtureHelper->enablePlugin();
+        $parent = $this->closedSegmentEmail('Translation parent', 1, 1);
+        $this->recordCleanedEmail($parent);
+        $translation = new Email();
+        $translation->setName('New translation');
+        $translation->setSubject('New translation');
+        $translation->setEmailType('list');
+        $translation->setLanguage('es');
+        $translation->setIsPublished(true);
+        $translation->setTranslationParent($parent);
+
+        try {
+            self::getContainer()->get('mautic.model.factory')->getModel('email')->saveEntity($translation);
+            $this->fail('The save went through.');
+        } catch (\Exception $exception) {
+            $this->assertSame($this->guardMessage(), $exception->getMessage());
+        }
+
+        $this->assertSame(0, DatabaseValue::toInt($this->em->getConnection()->fetchOne('SELECT COUNT(*) FROM '.MAUTIC_TABLE_PREFIX.'emails WHERE name = ?', ['New translation'])));
     }
 
     /**

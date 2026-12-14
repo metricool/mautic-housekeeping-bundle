@@ -29,11 +29,11 @@ final class EmailReopenGuardDecisionTest extends TestCase
     private const IDS_TYPE   = ['ids' => ArrayParameterType::INTEGER];
 
     /**
-     * Allows a change of a new email without reading the database or the plugin's state.
+     * Allows a change of a new email without parents without reading the database or the plugin's state.
      *
      * @return void
      */
-    public function testAllowsANewEmailWithoutReadingAnything(): void
+    public function testAllowsANewEmailWithoutParentsWithoutReadingAnything(): void
     {
         $guard = $this->guardOn($this->scriptedConnection([], 0, 0, 0), null);
 
@@ -155,6 +155,101 @@ final class EmailReopenGuardDecisionTest extends TestCase
     }
 
     /**
+     * Rejects publishing a new variant of a recorded email, starting the family from its parent.
+     *
+     * @return void
+     */
+    public function testRejectsANewVariantOfARecordedEmail(): void
+    {
+        $variant = $this->segmentEmail(null);
+        $variant->setVariantParent($this->segmentEmail(5));
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL, ['ids' => [5]], self::IDS_TYPE, [['id' => '5', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', self::RECORD_SQL, ['ids' => [5]], self::IDS_TYPE, '5'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true)->rejectionMessageOf($variant, $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
+     * Starts the family from the email and from the translation parent the change gives it, which the stored family does not hold yet.
+     *
+     * @return void
+     */
+    public function testStartsTheFamilyFromAParentTheChangeSets(): void
+    {
+        $email = $this->segmentEmail(10);
+        $email->setTranslationParent($this->segmentEmail(3));
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL, ['ids' => [10, 3]], self::IDS_TYPE, [
+                ['id' => '10', 'variant_parent_id' => null, 'translation_parent_id' => '3'],
+                ['id' => '3', 'variant_parent_id' => null, 'translation_parent_id' => null],
+            ]],
+            ['query', self::RECORD_SQL, ['ids' => [10, 3]], self::IDS_TYPE, '3'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true)->rejectionMessageOf($email, $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
+     * Locks the family's email rows and reads only the record, with a shared lock, inside the save's transaction, and allows the change when none is recorded.
+     *
+     * @return void
+     */
+    public function testLockedCheckLocksTheFamilyAndReadsOnlyTheRecord(): void
+    {
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL.' FOR UPDATE', ['ids' => [10]], self::IDS_TYPE, [['id' => '10', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', self::RECORD_SQL.' LOCK IN SHARE MODE', ['ids' => [10]], self::IDS_TYPE, false],
+        ], 0, 0, 0);
+
+        $this->assertNull($this->guardOn($connection, true)->lockedRejectionMessageOf($this->segmentEmail(10), $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
+     * Rejects the change inside the save's transaction when the record holds an email of the family.
+     *
+     * @return void
+     */
+    public function testLockedCheckRejectsARecordedFamily(): void
+    {
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL.' FOR UPDATE', ['ids' => [10]], self::IDS_TYPE, [['id' => '10', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', self::RECORD_SQL.' LOCK IN SHARE MODE', ['ids' => [10]], self::IDS_TYPE, '10'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true)->lockedRejectionMessageOf($this->segmentEmail(10), $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
+     * Builds the rejection as the given exception class with the message.
+     *
+     * @return void
+     */
+    public function testRejectionIsTheGivenExceptionClass(): void
+    {
+        $rejection = EmailReopenGuard::rejectionOf('Rejected', \LogicException::class);
+
+        $this->assertInstanceOf(\LogicException::class, $rejection);
+        $this->assertSame('Rejected', $rejection->getMessage());
+    }
+
+    /**
+     * Builds a RuntimeException with the message when the class is missing, as on Mautic 5, or is no exception.
+     *
+     * @return void
+     */
+    public function testRejectionFallsBackToARuntimeException(): void
+    {
+        foreach (['Missing\RejectionClass', \stdClass::class] as $rejectionClass) {
+            $rejection = EmailReopenGuard::rejectionOf('Rejected', $rejectionClass);
+
+            $this->assertSame(\RuntimeException::class, $rejection::class);
+            $this->assertSame('Rejected', $rejection->getMessage());
+        }
+    }
+
+    /**
      * Reads the stored fields from the unit of work's original data.
      *
      * @return void
@@ -195,17 +290,16 @@ final class EmailReopenGuardDecisionTest extends TestCase
     }
 
     /**
-     * Reads the current fields of an email with no original data, which is new.
+     * Reads an email with no original data, which is new, as unpublished without end, whatever its current fields, because it could not send before.
      *
      * @return void
      */
-    public function testStoredStateOfANewEmailIsItsCurrentState(): void
+    public function testStoredStateOfANewEmailIsUnpublished(): void
     {
-        $end   = new \DateTime('2026-12-01');
-        $state = $this->stateGuard([], ['isPublished' => true, 'publishDown' => $end])->storedStateOf($this->segmentEmail(null));
+        $state = $this->stateGuard([], ['isPublished' => true, 'publishDown' => new \DateTime('2026-12-01')])->storedStateOf($this->segmentEmail(null));
 
-        $this->assertTrue($state->isPublished);
-        $this->assertSame($end, $state->publishDown);
+        $this->assertFalse($state->isPublished);
+        $this->assertNull($state->publishDown);
     }
 
     /**
