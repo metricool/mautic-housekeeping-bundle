@@ -48,6 +48,11 @@ class EventLogCleanup
     private const MAX_ID_SPAN         = 50000;
 
     /**
+     * The most IDs one statement that records cleaned emails lists, so MySQL keeps reading email_stats by its primary key.
+     */
+    private const RECORD_CHUNK = 1000;
+
+    /**
      * The core segment filters that read email_stats rows or email clicks without naming an email, such as a date or a count.
      */
     private const SEGMENT_EMAIL_ACTIVITY_FIELDS = ['email_clicked_link_date', 'email_id', 'lead_email_read_count', 'lead_email_read_date', 'lead_email_sent_date'];
@@ -742,7 +747,13 @@ class EventLogCleanup
                 }
 
                 if (self::EMAIL_STATS === $operation) {
-                    $this->connection->executeStatement($this->cleanedEmailsInsert($rows, $table), $this->params[$operation], $this->types[$operation]);
+                    $result[$operation] = $this->deleteStatsAtOnce($sql, $rows, $table);
+
+                    if ($output->isVerbose()) {
+                        $output->writeln($sql);
+                    }
+
+                    continue;
                 }
             }
 
@@ -755,6 +766,32 @@ class EventLogCleanup
         }
 
         return $result;
+    }
+
+    /**
+     * Deletes the email_stats rows in one statement, after recording their emails, both on one cutoff:
+     * the session's time is held for the two statements, because MySQL reads NOW() again at the start of each statement.
+     *
+     * @param string $deleteSql the delete
+     * @param string $rows      the rows it deletes, as a FROM clause with its WHERE
+     * @param string $table     the email_stats table, with its prefix
+     *
+     * @return int how many rows were deleted
+     */
+    private function deleteStatsAtOnce(string $deleteSql, string $rows, string $table): int
+    {
+        $params = $this->params[self::EMAIL_STATS];
+        $types  = $this->types[self::EMAIL_STATS];
+
+        $this->connection->executeStatement('SET TIMESTAMP = UNIX_TIMESTAMP()');
+
+        try {
+            $this->connection->executeStatement($this->cleanedEmailsInsert($rows, $table), $params, $types);
+
+            return $this->connection->executeQuery($deleteSql, $params, $types)->rowCount();
+        } finally {
+            $this->connection->executeStatement('SET TIMESTAMP = DEFAULT');
+        }
     }
 
     /**
@@ -1258,10 +1295,7 @@ class EventLogCleanup
                 $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds)
                     + $this->cascadeRowCountsOf($statements['cascades'], $statements['table'], $batchRows, ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
 
-                if (null !== $statements['record']) {
-                    $this->connection->executeStatement($statements['record'], ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
-                }
-
+                $this->recordCleanedEmails($statements, $matchingIds);
                 $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
@@ -1476,6 +1510,25 @@ class EventLogCleanup
                 $name                     = $this->unprefixedNameOf($table);
                 $this->cascadeRows[$name] = ($this->cascadeRows[$name] ?? 0) + $rows;
             }
+        }
+    }
+
+    /**
+     * Records the emails of a batch's locked email_stats rows, in chunks of RECORD_CHUNK IDs.
+     *
+     * @param BatchStatements     $statements the statements of the operation
+     * @param non-empty-list<int> $batchIds   the IDs of the batch's locked rows
+     *
+     * @return void
+     */
+    private function recordCleanedEmails(array $statements, array $batchIds): void
+    {
+        if (null === $statements['record']) {
+            return;
+        }
+
+        foreach (array_chunk($batchIds, self::RECORD_CHUNK) as $chunk) {
+            $this->connection->executeStatement($statements['record'], ['batchIds' => $chunk], ['batchIds' => ArrayParameterType::INTEGER]);
         }
     }
 
