@@ -36,7 +36,7 @@ final class EmailReopenFormExtensionTest extends TestCase
     public function testListensAfterTheSubmit(): void
     {
         $builder = $this->createMock(FormBuilderInterface::class);
-        $builder->expects($this->once())->method('addEventListener')->with(FormEvents::POST_SUBMIT, $this->isCallable());
+        $builder->expects($this->once())->method('addEventListener')->with(FormEvents::POST_SUBMIT, $this->callback(static fn (mixed $listener): bool => is_callable($listener)));
 
         (new EmailReopenFormExtension($this->createStub(EmailReopenGuard::class)))->buildForm($builder, []);
     }

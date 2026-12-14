@@ -15,6 +15,8 @@ final class EmailPublishStateTest extends TestCase
     /**
      * Tells an email closed when it is unpublished or its end is now or past, and open otherwise.
      *
+     * @dataProvider closedCases
+     *
      * @param bool        $isPublished whether the email is published
      * @param string|null $publishDown its end, or null for none
      * @param bool        $isClosed    whether it is closed at NOW
@@ -46,6 +48,8 @@ final class EmailPublishStateTest extends TestCase
 
     /**
      * Tells whether a state sends for longer than an earlier one that had an end.
+     *
+     * @dataProvider laterEndCases
      *
      * @param string|null $earlierEnd the earlier end, or null for none
      * @param string|null $laterEnd   this state's end, or null for none
