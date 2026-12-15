@@ -192,6 +192,47 @@ final class EmailReopenGuardDecisionTest extends TestCase
     }
 
     /**
+     * Follows parents not saved yet in memory to a saved one: a new published variant of a new translation of a recorded email, saved in one flush.
+     *
+     * @return void
+     */
+    public function testFollowsParentsNotSavedYetToASavedOne(): void
+    {
+        $translation = $this->segmentEmail(null);
+        $translation->setTranslationParent($this->segmentEmail(5));
+        $variant = $this->segmentEmail(null);
+        $variant->setVariantParent($translation);
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL, ['ids' => [5]], self::IDS_TYPE, [['id' => '5', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', self::RECORD_SQL, ['ids' => [5]], self::IDS_TYPE, '5'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true)->rejectionMessageOf($variant, $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
+     * Follows the in-memory parents of a new email only, and reads each email once, even when the links loop.
+     *
+     * @return void
+     */
+    public function testStopsAtSavedParentsAndAtLoops(): void
+    {
+        $saved = $this->segmentEmail(7);
+        $saved->setVariantParent($this->segmentEmail(8));
+        $first  = $this->segmentEmail(null);
+        $second = $this->segmentEmail(null);
+        $first->setVariantParent($second);
+        $second->setVariantParent($saved);
+        $second->setTranslationParent($first);
+        $connection = $this->scriptedConnection([
+            ['query', self::FAMILY_SQL, ['ids' => [7]], self::IDS_TYPE, [['id' => '7', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', self::RECORD_SQL, ['ids' => [7]], self::IDS_TYPE, '7'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true)->rejectionMessageOf($first, $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
      * Locks the family's email rows and reads only the record, with a shared lock, inside the save's transaction, and allows the change when none is recorded.
      *
      * @return void

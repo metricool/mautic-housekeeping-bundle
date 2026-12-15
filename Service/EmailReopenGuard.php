@@ -171,20 +171,38 @@ class EmailReopenGuard
 
     /**
      * Lists the IDs the family read starts from: the email's own, and those of the variant parent and the translation parent it has now, saved or not.
+     * A parent not saved yet has no ID, so its own parents are followed in memory, as when two new related emails are saved in one flush.
      *
      * @param Email $email the email being changed
      *
-     * @return list<int> the IDs, none for a new email without parents
+     * @return list<int> the IDs, none for new emails without a saved parent
      */
     private function familyStartOf(Email $email): array
     {
-        $ids = [];
+        $ids     = [];
+        $visited = [];
+        $pending = [$email];
 
-        foreach ([$email, $email->getVariantParent(), $email->getTranslationParent()] as $member) {
-            $id = $member?->getId();
+        while ([] !== $pending) {
+            $member = array_pop($pending);
+
+            if (in_array($member, $visited, true)) {
+                continue;
+            }
+
+            $visited[] = $member;
+            $id        = $member->getId();
 
             if (null !== $id && !in_array($id, $ids, true)) {
                 $ids[] = $id;
+            }
+
+            if ($member === $email || null === $id) {
+                foreach ([$member->getVariantParent(), $member->getTranslationParent()] as $parent) {
+                    if ($parent instanceof Email) {
+                        $pending[] = $parent;
+                    }
+                }
             }
         }
 
