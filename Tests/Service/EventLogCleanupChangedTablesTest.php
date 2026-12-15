@@ -276,7 +276,10 @@ final class EventLogCleanupChangedTablesTest extends TestCase
             self::keysOf('email_stats_notes', []),
             ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_devices WHERE prefix_table_email_stats_devices.stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
             ['query', 'SELECT COUNT(*) FROM prefix_table_email_stats_notes WHERE prefix_table_email_stats_notes.stat_id IN (SELECT prefix_table_email_stats.id FROM '.self::STATS.')', ['daysOld' => 4], self::DAYS, '1'],
+            ['statement', 'SET TIMESTAMP = UNIX_TIMESTAMP()', [], [], 0],
+            ['statement', 'INSERT IGNORE INTO prefix_table_housekeeping_cleaned_emails (email_id, date_added) SELECT DISTINCT prefix_table_email_stats.email_id, UTC_TIMESTAMP() FROM '.self::STATS.' AND prefix_table_email_stats.email_id IS NOT NULL', ['daysOld' => 4], self::DAYS, 2],
             ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats FROM '.self::STATS, ['daysOld' => 4], self::DAYS, 3],
+            ['statement', 'SET TIMESTAMP = DEFAULT', [], [], 0],
         ], 1, 1, 0);
 
         $cleanup = $this->cleanupOn($connection);

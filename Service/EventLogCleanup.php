@@ -7,6 +7,7 @@ namespace MauticPlugin\HousekeepingBundle\Service;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\RetryableException;
+use MauticPlugin\HousekeepingBundle\Entity\CleanedEmail;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -17,7 +18,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  * @phpstan-type ArchiveChild array{table: string, source: string, column: string, below: list<array{table: string, column: string, referenced: string}>}
  * @phpstan-type ArchivePlan array{copy: string, children: list<ArchiveChild>}
  * @phpstan-type CascadeChild array{table: string, column: string, referenced: string, parent: int}
- * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, cascades: list<CascadeChild>}
+ * @phpstan-type BatchStatements array{table: string, match: string, write: string, archive: ArchivePlan|null, emails: string|null, record: string|null, cascades: list<CascadeChild>}
  * @phpstan-type AddressUsers array{keys: list<string>, columns: list<string>, users: list<string>}
  * @phpstan-type IpStatements array{table: string, lock: string, check: string, copy: string|null, delete: string}
  * @phpstan-type IpScan array{select: string, count: string, batchSize: int, statements: IpStatements, found: AddressUsers}
@@ -45,6 +46,11 @@ class EventLogCleanup
     public const SEGMENT_EMAIL_FIELDS = ['lead_email_received', 'lead_email_sent'];
     private const ID_RANGE_TYPES      = ['fromId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT];
     private const MAX_ID_SPAN         = 50000;
+
+    /**
+     * The most IDs one statement that records cleaned emails lists, so MySQL keeps reading email_stats by its primary key.
+     */
+    private const RECORD_CHUNK = 1000;
 
     /**
      * The core segment filters that read email_stats rows or email clicks without naming an email, such as a date or a count.
@@ -739,6 +745,16 @@ class EventLogCleanup
                 if ($this->isCascadeCounted) {
                     $this->recordCascades($operation, $this->cascadeRowCountsOf($this->cascadeChildrenOf($table), $table, $rows, $this->params[$operation], $this->types[$operation]));
                 }
+
+                if (self::EMAIL_STATS === $operation) {
+                    $result[$operation] = $this->deleteStatsAtOnce($sql, $rows, $table);
+
+                    if ($output->isVerbose()) {
+                        $output->writeln($sql);
+                    }
+
+                    continue;
+                }
             }
 
             $statement          = $this->connection->executeQuery($sql, $this->params[$operation], $this->types[$operation]);
@@ -750,6 +766,32 @@ class EventLogCleanup
         }
 
         return $result;
+    }
+
+    /**
+     * Deletes the email_stats rows in one statement, after recording their emails, both on one cutoff:
+     * the session's time is held for the two statements, because MySQL reads NOW() again at the start of each statement.
+     *
+     * @param string $deleteSql the delete
+     * @param string $rows      the rows it deletes, as a FROM clause with its WHERE
+     * @param string $table     the email_stats table, with its prefix
+     *
+     * @return int how many rows were deleted
+     */
+    private function deleteStatsAtOnce(string $deleteSql, string $rows, string $table): int
+    {
+        $params = $this->params[self::EMAIL_STATS];
+        $types  = $this->types[self::EMAIL_STATS];
+
+        $this->connection->executeStatement('SET TIMESTAMP = UNIX_TIMESTAMP()');
+
+        try {
+            $this->connection->executeStatement($this->cleanedEmailsInsert($rows, $table), $params, $types);
+
+            return $this->connection->executeQuery($deleteSql, $params, $types)->rowCount();
+        } finally {
+            $this->connection->executeStatement('SET TIMESTAMP = DEFAULT');
+        }
     }
 
     /**
@@ -988,6 +1030,7 @@ class EventLogCleanup
             'write'   => 'DELETE LOW_PRIORITY '.$table.' FROM '.$template.$idRange,
             'archive'  => $this->archive ? $this->prepareArchive($operation, $table, $rows) : null,
             'emails'   => $this->unlinkSegments && self::EMAIL_STATS === $operation ? 'SELECT DISTINCT '.$table.'.email_id FROM '.$rows : null,
+            'record'   => self::EMAIL_STATS === $operation ? $this->cleanedEmailsInsert($table.' WHERE '.$table.'.id IN (:batchIds)', $table) : null,
             'cascades' => [],
         ];
 
@@ -1251,6 +1294,8 @@ class EventLogCleanup
                 $batchRows   = $statements['table'].' WHERE '.$statements['table'].'.id IN (:batchIds)';
                 $cascaded    = $this->archiveChildRows($statements['archive'], $matchingIds)
                     + $this->cascadeRowCountsOf($statements['cascades'], $statements['table'], $batchRows, ['batchIds' => $matchingIds], ['batchIds' => ArrayParameterType::INTEGER]);
+
+                $this->recordCleanedEmails($statements, $matchingIds);
                 $writtenRows = $this->writeRows($statements, $params, $types, count($matchingIds));
             }
 
@@ -1466,6 +1511,39 @@ class EventLogCleanup
                 $this->cascadeRows[$name] = ($this->cascadeRows[$name] ?? 0) + $rows;
             }
         }
+    }
+
+    /**
+     * Records the emails of a batch's locked email_stats rows, in chunks of RECORD_CHUNK IDs.
+     *
+     * @param BatchStatements     $statements the statements of the operation
+     * @param non-empty-list<int> $batchIds   the IDs of the batch's locked rows
+     *
+     * @return void
+     */
+    private function recordCleanedEmails(array $statements, array $batchIds): void
+    {
+        if (null === $statements['record']) {
+            return;
+        }
+
+        foreach (array_chunk($batchIds, self::RECORD_CHUNK) as $chunk) {
+            $this->connection->executeStatement($statements['record'], ['batchIds' => $chunk], ['batchIds' => ArrayParameterType::INTEGER]);
+        }
+    }
+
+    /**
+     * Builds the statement that records the emails of the email_stats rows a write is about to delete, so the reopen guard knows their rows went.
+     * It runs in the write's transaction, before the delete, and keeps the date an email was first recorded.
+     *
+     * @param string $rows  the rows about to be deleted, as a FROM clause with its WHERE
+     * @param string $table the email_stats table, with its prefix
+     *
+     * @return string the statement
+     */
+    private function cleanedEmailsInsert(string $rows, string $table): string
+    {
+        return 'INSERT IGNORE INTO '.$this->dbPrefix.CleanedEmail::TABLE.' (email_id, date_added) SELECT DISTINCT '.$table.'.email_id, UTC_TIMESTAMP() FROM '.$rows.' AND '.$table.'.email_id IS NOT NULL';
     }
 
     /**

@@ -50,6 +50,7 @@ final class EventLogCleanupSegmentLinkLockTest extends TestCase
             ['query', $linksLock, ['emailIds' => [7]], self::LINKS_TYPE, ['7', '7']],
             ['query', 'INSERT INTO '.self::ARCHIVE.' SELECT * FROM prefix_table_email_list_xref WHERE email_id IN (:emailIds)', ['emailIds' => [7]], self::LINKS_TYPE, 2],
             ['query', $linksDelete, ['emailIds' => [7]], self::LINKS_TYPE, 2],
+            ['statement', 'INSERT IGNORE INTO prefix_table_housekeeping_cleaned_emails (email_id, date_added) SELECT DISTINCT prefix_table_email_stats.email_id, UTC_TIMESTAMP() FROM prefix_table_email_stats WHERE prefix_table_email_stats.id IN (:batchIds) AND prefix_table_email_stats.email_id IS NOT NULL', ['batchIds' => [5]], ['batchIds' => ArrayParameterType::INTEGER], 1],
             ['query', 'DELETE LOW_PRIORITY prefix_table_email_stats FROM '.self::STATS.self::RANGE, $range, $rangeTypes, 1],
         ], 1, 1, 0);
 
