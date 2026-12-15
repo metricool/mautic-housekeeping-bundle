@@ -128,6 +128,7 @@ jobs:
         env:
           DB_PORT: ${{ job.services.database.ports['3306'] }}
         run: |
+          rm -f config/local.php
           mysql --protocol=tcp -h "${DB_HOST}" -P "${DB_PORT}" -u "${DB_USER}" -e 'CREATE DATABASE mauticinstall'
           php bin/console mautic:install http://localhost --env=prod --no-interaction --force \
             --db_driver=pdo_mysql --db_host="${DB_HOST}" --db_port="${DB_PORT}" --db_name=mauticinstall --db_user="${DB_USER}" --db_password="${DB_PASSWD}" \
