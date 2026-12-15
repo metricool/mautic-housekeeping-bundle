@@ -176,7 +176,7 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
 
         $this->client->request(Request::METHOD_PATCH, '/api/v2/emails/'.$email->getId(), [], [], ['CONTENT_TYPE' => 'application/merge-patch+json', 'HTTP_ACCEPT' => 'application/ld+json'], (string) json_encode(['isPublished' => true]));
 
-        $this->assertGreaterThanOrEqual(400, $this->client->getResponse()->getStatusCode());
+        $this->assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
         $this->assertFalse($this->reloaded($email)->getIsPublished());
     }
 

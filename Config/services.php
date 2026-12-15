@@ -40,7 +40,8 @@ return static function (ContainerConfigurator $configurator): void {
         ->arg('$tablePrefix', '%mautic.db_table_prefix%');
     $services->get(EmailReopenFlushListener::class)
         ->tag('doctrine.event_listener', ['event' => 'onFlush', 'lazy' => true])
-        ->tag('doctrine.event_listener', ['event' => 'preUpdate', 'lazy' => true]);
+        ->tag('doctrine.event_listener', ['event' => 'preUpdate', 'lazy' => true])
+        ->tag('doctrine.event_listener', ['event' => 'postPersist', 'lazy' => true]);
 
     $services->set(EventLogCleanup::class)
         ->autowire(false)

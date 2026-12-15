@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace MauticPlugin\HousekeepingBundle\EventListener;
 
 use Doctrine\ORM\Event\OnFlushEventArgs;
+use Doctrine\ORM\Event\PostPersistEventArgs;
 use Doctrine\ORM\Event\PreUpdateEventArgs;
 use Mautic\EmailBundle\Entity\Email;
 use MauticPlugin\HousekeepingBundle\DTO\EmailPublishState;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 /**
  * Stops a flush that lets a segment email send again after the cleanup deleted rows of its family, when the write skips Mautic's email events:
  * the API v2 of API Platform persists and flushes emails directly. A rejected flush writes nothing.
+ * Saves through Mautic's email model meet the email events' check first, so this one rejects with an HTTP 422 by default, which API v2 answers with the message.
  */
 class EmailReopenFlushListener
 {
@@ -20,11 +23,11 @@ class EmailReopenFlushListener
      * Sets up the listener on the guard.
      *
      * @param EmailReopenGuard $guard          decides whether the change is rejected
-     * @param string           $rejectionClass the exception that rejects the flush, Mautic 7's unpublish exception by default
+     * @param string           $rejectionClass the exception that rejects the flush, an HTTP 422 by default
      */
     public function __construct(
         private readonly EmailReopenGuard $guard,
-        private readonly string $rejectionClass = EmailReopenSubscriber::REJECTION_CLASS,
+        private readonly string $rejectionClass = UnprocessableEntityHttpException::class,
     ) {
     }
 
@@ -70,11 +73,43 @@ class EmailReopenFlushListener
     {
         $email = $args->getObject();
 
-        if (!$email instanceof Email) {
-            return;
+        if ($email instanceof Email) {
+            $this->rejectLockedReopen($email, $this->stateBefore($email, $args->getEntityChangeSet()));
         }
+    }
 
-        $message = $this->guard->lockedRejectionMessageOf($email, $this->stateBefore($email, $args->getEntityChangeSet()), $this->guard->currentStateOf($email), new \DateTimeImmutable());
+    /**
+     * Checks a new email again inside the flush's transaction, just after its insert, with the family's email rows locked,
+     * so a new published translation whose parent the cleanup was cleaning fails. The rejection rolls back the insert.
+     *
+     * @param PostPersistEventArgs $args the insert
+     *
+     * @return void
+     *
+     * @throws \Exception the rejection, with the guard's message
+     */
+    public function postPersist(PostPersistEventArgs $args): void
+    {
+        $email = $args->getObject();
+
+        if ($email instanceof Email) {
+            $this->rejectLockedReopen($email, new EmailPublishState(false, null));
+        }
+    }
+
+    /**
+     * Throws the guard's message when its locked check rejects the change.
+     *
+     * @param Email             $email  the email being written
+     * @param EmailPublishState $before its fields before the change
+     *
+     * @return void
+     *
+     * @throws \Exception the rejection, with the guard's message
+     */
+    private function rejectLockedReopen(Email $email, EmailPublishState $before): void
+    {
+        $message = $this->guard->lockedRejectionMessageOf($email, $before, $this->guard->currentStateOf($email), new \DateTimeImmutable());
 
         if (null !== $message) {
             throw EmailReopenGuard::rejectionOf($message, $this->rejectionClass);

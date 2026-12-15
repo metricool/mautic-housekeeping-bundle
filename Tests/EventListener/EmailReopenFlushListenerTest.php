@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\EventListener;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Event\OnFlushEventArgs;
+use Doctrine\ORM\Event\PostPersistEventArgs;
 use Doctrine\ORM\Event\PreUpdateEventArgs;
 use Doctrine\ORM\UnitOfWork;
 use Mautic\EmailBundle\Entity\Email;
@@ -13,6 +14,7 @@ use MauticPlugin\HousekeepingBundle\DTO\EmailPublishState;
 use MauticPlugin\HousekeepingBundle\EventListener\EmailReopenFlushListener;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 final class EmailReopenFlushListenerTest extends TestCase
 {
@@ -102,6 +104,47 @@ final class EmailReopenFlushListenerTest extends TestCase
         $changes = ['isPublished' => [false, true]];
 
         (new EmailReopenFlushListener($guard, \LogicException::class))->preUpdate(new PreUpdateEventArgs($email, $this->createStub(EntityManagerInterface::class), $changes));
+    }
+
+    /**
+     * Checks a new email again just after its insert with the locked check, as unpublished before, and throws an HTTP 422 by default.
+     *
+     * @return void
+     */
+    public function testRejectsAnInsertWithTheLockedCheckAsAnHttp422(): void
+    {
+        $email = new Email();
+        $guard = $this->guardAnswering($email, 'lockedRejectionMessageOf', new EmailPublishState(false, null), 'Rejected');
+
+        $this->expectExceptionObject(new UnprocessableEntityHttpException('Rejected'));
+
+        (new EmailReopenFlushListener($guard))->postPersist(new PostPersistEventArgs($email, $this->createStub(EntityManagerInterface::class)));
+    }
+
+    /**
+     * Lets an insert go on when the locked check allows it.
+     *
+     * @return void
+     */
+    public function testLetsAnInsertGoOnWhenTheLockedCheckAllowsIt(): void
+    {
+        $email = new Email();
+        $guard = $this->guardAnswering($email, 'lockedRejectionMessageOf', new EmailPublishState(false, null), null);
+
+        (new EmailReopenFlushListener($guard))->postPersist(new PostPersistEventArgs($email, $this->createStub(EntityManagerInterface::class)));
+    }
+
+    /**
+     * Leaves the insert of another entity alone.
+     *
+     * @return void
+     */
+    public function testIgnoresTheInsertOfAnotherEntity(): void
+    {
+        $guard = $this->createMock(EmailReopenGuard::class);
+        $guard->expects($this->never())->method('lockedRejectionMessageOf');
+
+        (new EmailReopenFlushListener($guard))->postPersist(new PostPersistEventArgs(new \stdClass(), $this->createStub(EntityManagerInterface::class)));
     }
 
     /**
