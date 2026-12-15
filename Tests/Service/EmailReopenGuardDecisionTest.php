@@ -139,6 +139,22 @@ final class EmailReopenGuardDecisionTest extends TestCase
     }
 
     /**
+     * Reads Mautic's plain table names when the tables have no prefix.
+     *
+     * @return void
+     */
+    public function testReadsThePlainTablesWithoutAPrefix(): void
+    {
+        $connection = $this->scriptedConnection([
+            ['query', str_replace('prefix_', '', self::FAMILY_SQL), ['ids' => [10]], self::IDS_TYPE, [['id' => '10', 'variant_parent_id' => null, 'translation_parent_id' => null]]],
+            ['query', str_replace('prefix_', '', self::RECORD_SQL), ['ids' => [10]], self::IDS_TYPE, false],
+            ['query', str_replace('prefix_', '', self::COUNT_SQL), ['ids' => [10]], self::IDS_TYPE, '10'],
+        ], 0, 0, 0);
+
+        $this->assertSame('Rejected', $this->guardOn($connection, true, null)->rejectionMessageOf($this->segmentEmail(10), $this->closed(), $this->open(), $this->now()));
+    }
+
+    /**
      * Rejects a later end for an open email that lost rows.
      *
      * @return void
@@ -397,12 +413,13 @@ final class EmailReopenGuardDecisionTest extends TestCase
     /**
      * Builds the guard on a connection, with the plugin published or not, or never asked when null.
      *
-     * @param Connection $connection  the scripted connection
-     * @param bool|null  $isPublished whether the plugin is published, or null when the guard must not ask
+     * @param Connection  $connection  the scripted connection
+     * @param bool|null   $isPublished whether the plugin is published, or null when the guard must not ask
+     * @param string|null $tablePrefix the table prefix, or null for none
      *
      * @return EmailReopenGuard the guard
      */
-    private function guardOn(Connection $connection, ?bool $isPublished): EmailReopenGuard
+    private function guardOn(Connection $connection, ?bool $isPublished, ?string $tablePrefix = 'prefix_'): EmailReopenGuard
     {
         $config = $this->createMock(Config::class);
         $config->expects(null === $isPublished ? $this->never() : $this->once())->method('isPublished')->willReturn(true === $isPublished);
@@ -410,7 +427,7 @@ final class EmailReopenGuardDecisionTest extends TestCase
         $translator = $this->createMock(TranslatorInterface::class);
         $translator->method('trans')->with(EmailReopenGuard::MESSAGE)->willReturn('Rejected');
 
-        return new EmailReopenGuard($connection, $this->createStub(EntityManagerInterface::class), $config, $translator, 'prefix_');
+        return new EmailReopenGuard($connection, $this->createStub(EntityManagerInterface::class), $config, $translator, $tablePrefix);
     }
 
     /**

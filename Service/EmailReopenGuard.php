@@ -26,6 +26,8 @@ class EmailReopenGuard
 
     private const SEGMENT_EMAIL = 'list';
 
+    private readonly string $tablePrefix;
+
     /**
      * Sets up the guard on the database, the plugin's state and the translator.
      *
@@ -33,15 +35,16 @@ class EmailReopenGuard
      * @param EntityManagerInterface $entityManager gives the values an email has in the database before its changes are saved
      * @param Config                 $config        tells whether the plugin is published
      * @param TranslatorInterface    $translator    translates the message
-     * @param string                 $tablePrefix   Mautic's table prefix
+     * @param string|null            $tablePrefix   Mautic's table prefix, or null for none
      */
     public function __construct(
         private readonly Connection $connection,
         private readonly EntityManagerInterface $entityManager,
         private readonly Config $config,
         private readonly TranslatorInterface $translator,
-        private readonly string $tablePrefix,
+        ?string $tablePrefix,
     ) {
+        $this->tablePrefix = $tablePrefix ?? '';
     }
 
     /**

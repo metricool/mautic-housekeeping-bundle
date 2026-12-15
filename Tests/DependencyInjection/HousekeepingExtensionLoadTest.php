@@ -9,6 +9,7 @@ use MauticPlugin\HousekeepingBundle\DependencyInjection\HousekeepingExtension;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
 use MauticPlugin\HousekeepingBundle\Integration\Support\ConfigSupport;
+use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Alias;
@@ -60,6 +61,29 @@ final class HousekeepingExtensionLoadTest extends TestCase
         $this->assertTrue($commandDefinition->isAutowired());
         $this->assertTrue($commandDefinition->isAutoconfigured());
         $this->assertTrue($commandDefinition->isPublic());
+    }
+
+    /**
+     * Gives the table prefix only to constructors that accept null, the value Mautic's installer writes when the tables have no prefix.
+     *
+     * @return void
+     */
+    public function testGivesTheTablePrefixOnlyToServicesThatAcceptNone(): void
+    {
+        $isNullAccepted = [];
+
+        foreach ($this->loadedContainer()->getDefinitions() as $id => $definition) {
+            foreach ($definition->getArguments() as $key => $argument) {
+                if ('%mautic.db_table_prefix%' === $argument) {
+                    $parameter           = new \ReflectionParameter([$id, '__construct'], is_int($key) ? $key : ltrim($key, '$'));
+                    $isNullAccepted[$id] = $parameter->allowsNull();
+                }
+            }
+        }
+
+        ksort($isNullAccepted);
+
+        $this->assertSame([EmailReopenGuard::class => true, EventLogCleanup::class => true], $isNullAccepted);
     }
 
     /**
