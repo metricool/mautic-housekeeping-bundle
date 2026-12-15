@@ -124,6 +124,17 @@ jobs:
           DB_PORT: ${{ job.services.database.ports['3306'] }}
         run: php bin/codecept run -c "${PLUGIN_DIR}/codeception.yml" --no-colors
 
+      - name: Plugin on a production install without a table prefix
+        env:
+          DB_PORT: ${{ job.services.database.ports['3306'] }}
+        run: |
+          rm -f config/local.php
+          mysql --protocol=tcp -h "${DB_HOST}" -P "${DB_PORT}" -u "${DB_USER}" -e 'CREATE DATABASE mauticinstall'
+          php bin/console mautic:install http://localhost --env=prod --no-interaction --force \
+            --db_driver=pdo_mysql --db_host="${DB_HOST}" --db_port="${DB_PORT}" --db_name=mauticinstall --db_user="${DB_USER}" --db_password="${DB_PASSWD}" \
+            --admin_firstname=Test --admin_lastname=Admin --admin_username=admin --admin_email=admin@example.com --admin_password="$(openssl rand -hex 16)"
+          php bin/console mautic:plugins:reload --env=prod
+
   checks:
     name: Static checks on Mautic ${{ needs.latest.outputs.version }}
     needs: latest
