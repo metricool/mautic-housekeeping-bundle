@@ -33,7 +33,7 @@ The old plugin's switch does not carry over. After the move:
 ## Command
 Command to delete lead_event_log table entries, campaign_lead_event_log table entries, email_stats table entries where the referenced email entry is currently not published and email_stats_devices table entries.
 
-Important: If referenced email is ever switched back to published, the contacts will get the email again.
+Important: Do not send such an email again, because the contacts would get it again. While this plugin is enabled, Mautic rejects publishing it again.
 
 ```
 bin/console mautic:housekeeping --page-hits
@@ -94,9 +94,9 @@ done
 ```
 
 ### Segment emails and `--email-stats`
-A segment email goes to the contacts in its segments who have no `email_stats` row for it. `--email-stats` deletes these rows for closed emails: emails that are unpublished, or whose end date passed more than `--days-old` days ago. If such an email is published again, it goes again to the same contacts.
+A segment email goes to the contacts in its segments who have no `email_stats` row for it. `--email-stats` deletes these rows for closed emails: emails that are unpublished, or whose end date passed more than `--days-old` days ago. If such an email sends again, it goes again to the same contacts. While this plugin is enabled, Mautic rejects publishing it again (see below). Every run with `--email-stats`, also a dry run, prints a warning about this.
 
-`--unlink-segments` stops that. Each batch removes the segments of the emails whose rows it deletes, in the same transaction, before it deletes the rows. An email with no segments sends to nobody. To send it again, someone has to add segments to it in the email form.
+`--unlink-segments` stops a second send. Each batch removes the segments of the emails whose rows it deletes, in the same transaction, before it deletes the rows. An email with no segments sends to nobody. To send it again, someone has to add segments to it in the email form.
 - Variants and translations count as one email, because Mautic does not send an email to contacts who already got one of its variants or translations. When the rows of one of them go, all of them lose their segments. The rows of a closed email are kept while one of its variants or translations is still open, or is in `--exclude-emails`.
 - Each batch checks and locks these related emails before it writes, so an email published during the run keeps its segments.
 - Only emails that lose rows in the run lose their segments. An email unpublished to pause a send counts as closed too, so it loses its segments if it has rows older than `--days-old`.

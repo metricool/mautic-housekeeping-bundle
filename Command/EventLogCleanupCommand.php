@@ -26,6 +26,8 @@ class EventLogCleanupCommand extends Command
 
     private const DATABASE_ERROR = '<error>Deletion of Log Rows failed because of database error: %s</error>';
 
+    private const EMAIL_STATS_WARNING = 'Warning: --email-stats deletes the send records of closed emails. Mautic sends a segment email to every contact in its segments who has no send record, so do not send such an email again. While this plugin is enabled, Mautic rejects publishing it again. A clone has no send records either, so it goes to everyone in its segments. Choose its segments before you publish it.';
+
     /**
      * Sets up the command on the cleanup it runs.
      *
@@ -61,7 +63,7 @@ class EventLogCleanupCommand extends Command
                     new InputOption('lead', 'l', InputOption::VALUE_NONE, 'Purge only Lead Event Log Records'),
                     new InputOption('lead-object', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of lead_event_log objects to purge (e.g., segment,import). All other objects are kept. Implies --lead.'),
                     new InputOption('page-hits', 'p', InputOption::VALUE_NONE, 'Purge only Hit (page_hit) Records'),
-                    new InputOption('email-stats', 'm', InputOption::VALUE_NONE, 'Purge only Email Stats Records where the referenced email entry is currently not published and purge Email Stats Devices. Important: If referenced email is ever switched back to published, the contacts will get the email again. Add --unlink-segments to stop that.'),
+                    new InputOption('email-stats', 'm', InputOption::VALUE_NONE, 'Purge only Email Stats Records where the referenced email entry is currently not published and purge Email Stats Devices. Important: Do not send such an email again, because the contacts would get it again. While this plugin is enabled, Mautic rejects publishing it again. Add --unlink-segments to remove its segments too.'),
                     new InputOption('email-stats-tokens', 't', InputOption::VALUE_NONE, 'Set only tokens fields in Email Stats Records to NULL. Important: This option can not be combined with any "-c", "-l" or "-m" flag in one command.'),
                     new InputOption('cmp-id', 'i', InputOption::VALUE_OPTIONAL, 'Delete only campaign_lead_eventLog for a specific CampaignID. Implies --campaign-lead.', 'none'),
                     new InputOption('exclude-emails', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of email IDs to exclude from deletion (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits.'),
@@ -116,7 +118,7 @@ class EventLogCleanupCommand extends Command
                 Purge only specific objects from lead_event_log and keep the rest:
                 <info>php %command.full_name% --lead-object=segment</info>
 
-                Purge only email_stats where the referenced email entry is currently not published and email_stats_devices records [Important: If referenced email is ever switched back to published, the contacts will get the email again]:
+                Purge only email_stats where the referenced email entry is currently not published and email_stats_devices records [Important: Do not send such an email again, because the contacts would get it again. While this plugin is enabled, Mautic rejects publishing it again]:
                 <info>php %command.full_name% --email-stats</info>
 
                 Purge email_stats and remove the segments of the emails that lose them, so they cannot be sent again to the same contacts:
@@ -169,6 +171,7 @@ class EventLogCleanupCommand extends Command
         }
 
         $this->configureCleanup($options);
+        $this->warnAboutEmailStats($options, $output);
 
         if (!$this->runCleanup($options, $excludeEmails, $output)) {
             return Command::FAILURE;
@@ -568,6 +571,21 @@ class EventLogCleanupCommand extends Command
 
         $this->eventLogCleanup->setUnlinkSegments($options->unlinkSegments);
         $this->eventLogCleanup->setCascadeCounting($options->optimizeTables && !$options->dryRun);
+    }
+
+    /**
+     * Warns, when the run selects --email-stats, that an email whose send records the run deletes must not be sent again.
+     *
+     * @param CleanupOptions  $options the options of the run
+     * @param OutputInterface $output  prints the warning
+     *
+     * @return void
+     */
+    private function warnAboutEmailStats(CleanupOptions $options, OutputInterface $output): void
+    {
+        if ($options->operations[EventLogCleanup::EMAIL_STATS]) {
+            $output->writeln('<comment>'.self::EMAIL_STATS_WARNING.'</comment>');
+        }
     }
 
     /**
