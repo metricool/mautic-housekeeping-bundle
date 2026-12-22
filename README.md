@@ -75,7 +75,7 @@ housekeeping_skip_email_stats_tokens | Set to true to stop saving tokens in emai
 ### Deleting huge ammounts of data
 - Use `--batch-size` (for example `--batch-size=5000`), so that each batch is committed on its own. If a run stops, what it already committed stays deleted, and running it again carries on. `--campaign-lead` works out which rows to keep for every batch, so use a larger batch size there.
 - Add `--max-rows` a little above what `--dry-run` counts, so a wrong `--days-old` cannot delete far more than you expect. The run then stops at the limit and says so in its output. The rest waits for the next run.
-- Add `--archive` to keep what the run removes, so it can be put back. The archive tables have the same columns as their source table, with no keys except an index on a column that points at `ip_addresses`, and a generated column such as `email_stats.generated_sent_date` becomes a plain one. If the write and the copy of a batch ever differ, the batch is rolled back and the run stops. The command never empties the archive tables. After a Mautic upgrade changes a table's columns, the next run with `--archive` stops with an error until its archive table is renamed or dropped. A table whose delete would set another table's column to NULL is rejected, and so is one whose cascade does not come through a single key on its id, and one that a table in another database points at.
+- Add `--archive` to keep what the run removes, so it can be put back. The archive tables have the same columns as their source table, with no keys except an index on a column that points at `ip_addresses`, and a generated column such as `email_stats.generated_sent_date` becomes a plain one. If the write and the copy of a batch ever differ, the batch is rolled back and the run stops. The command never empties the archive tables, so see [What the archive keeps](#what-the-archive-keeps). After a Mautic upgrade changes a table's columns, the next run with `--archive` stops with an error until its archive table is renamed or dropped. A table whose delete would set another table's column to NULL is rejected, and so is one whose cascade does not come through a single key on its id, and one that a table in another database points at.
 - It might happen that the plugin fails to delete if the data is too large to handle. In that case: Create the following bash script and iterate through the deletion day by day:
 ```
 #!/bin/sh
@@ -92,6 +92,50 @@ $TIME -ao $OUT sudo -u www-data php $DOCROOT/bin/console mautic:housekeeping $OP
 sleep 2
 done
 ```
+
+### What the archive keeps
+With `--archive`, the `housekeeping_archive_<table>` tables hold full copies of the rows a run deleted or changed. So personal data can stay there after the original rows are gone: contacts, email addresses, IP addresses and page visits. `--unlink-segments` keeps the segment links it removes there too, even without `--archive`. Deleting a contact in Mautic, `mautic:maintenance:cleanup` and `mautic:anonymize:ip` do not reach these tables.
+
+The archive tables have almost no indexes, so most statements in this section read a whole table. Run them while no cleanup runs.
+
+This lists the archive tables, each with its contact ID column if it has one. If your Mautic tables have a prefix, add it before `housekeeping_archive_` and before every other table name in this section:
+```
+SELECT t.table_name, c.column_name FROM information_schema.tables t LEFT JOIN information_schema.columns c ON c.table_schema = t.table_schema AND c.table_name = t.table_name AND c.column_name IN ('lead_id', 'contact_id') WHERE t.table_schema = DATABASE() AND t.table_name LIKE 'housekeeping_archive_%';
+```
+
+To erase a contact, follow these steps in order. Leave out an archive table that the list does not show, and include those you renamed:
+1. Run the first statement below. It finds the `email_stats` rows by contact ID or email address, so it also gives the ID of a contact that is already gone from Mautic. Run it again with any other ID or address it shows for the contact, and with the `merged_id` values that `contact_merge_records` has for its `contact_id`, which are contacts merged into it. Use all of them in the next steps.
+2. Delete the copies that have no contact ID, while you can still find them: those of `email_stats_devices` and `email_stat_replies` by `stat_id`, with the row IDs from step 1, and those of `campaign_lead_event_failed_log` by `log_id`, with the row IDs the contact has in `campaign_lead_event_log` and in its archive table.
+3. Delete its rows from every table the list shows with a contact ID column, and its own row from `housekeeping_archive_leads`, by `id`.
+4. Delete by `email_address` from `housekeeping_archive_email_stats` and `housekeeping_archive_email_stats_tokens`, because a row copied after the contact was deleted has no contact ID. Delete by `ip_address` from `housekeeping_archive_ip_addresses`.
+5. Delete the contact in Mautic. Mautic keeps its `email_stats` and `page_hits` rows and only clears their contact ID, so a later run can still copy them. To keep its page visits out of the archive, delete its `page_hits` rows by `lead_id` before you delete the contact.
+6. After each later run that archives `email_stats`, repeat steps 1, 2 and 4, until step 1 finds no row.
+```
+SELECT id, lead_id, email_address FROM email_stats WHERE lead_id = 123 OR email_address = 'name@example.com' UNION ALL SELECT id, lead_id, email_address FROM housekeeping_archive_email_stats WHERE lead_id = 123 OR email_address = 'name@example.com';
+DELETE FROM housekeeping_archive_email_stats_devices WHERE stat_id IN (<row IDs from step 1>);
+DELETE FROM housekeeping_archive_page_hits WHERE lead_id = 123;
+DELETE FROM housekeeping_archive_leads WHERE id = 123;
+DELETE FROM housekeeping_archive_email_stats WHERE lead_id = 123 OR email_address = 'name@example.com';
+DELETE FROM housekeeping_archive_email_stats_tokens WHERE lead_id = 123 OR email_address = 'name@example.com';
+```
+
+To expire old copies:
+- No column says when a row was copied, and some tables have no date at all. So rename each archive table, for example every month, and drop the renamed one when its time is up. The next run that archives to the table makes a new one.
+- Or delete by the date of the row itself, such as `date_hit` in `page_hits`, `date_sent` in `email_stats` or `date_added` in `lead_event_log`. A row can be years old when it is copied, so this can delete a copy the day after it was made. Repeat the statement until it deletes no row.
+```
+RENAME TABLE housekeeping_archive_page_hits TO housekeeping_archive_page_hits_2026_12;
+DROP TABLE housekeeping_archive_page_hits_2025_12;
+DELETE FROM housekeeping_archive_page_hits WHERE date_hit < NOW() - INTERVAL 730 DAY LIMIT 10000;
+```
+
+To restore rows:
+- Check that they are still wanted, and leave out any contact who asked to be erased. The same cleanup deletes them again on its next run, because they are still old.
+- Put parents back before children: contacts before their rows, and `email_stats` before `email_stats_devices`.
+- A row can point at a contact, email, page or IP address that was deleted since. The copy then fails on its foreign key. Put NULL in that column if it allows it, or leave the row out. Do not turn off `foreign_key_checks`, because the row would then point at nothing.
+- List the columns and leave out the generated ones, such as `generated_sent_date` in `email_stats`. See [contacts](#anonymous-contacts-that-were-never-active) and [IP addresses](#unused-ip-addresses) for how to put these back.
+- Copy the rows back and delete them from the archive in one transaction. The archive has no unique key, so a later run could add the same rows again, and the next restore would then fail on a duplicate ID.
+- `housekeeping_archive_email_stats_tokens` holds copies of `email_stats` rows that lost only their tokens. Put back only the `tokens` column, with an `UPDATE`.
+- After you put `email_stats` rows back, Mautic still [rejects publishing the email](#publishing-such-an-email-again-is-rejected), because `housekeeping_cleaned_emails` still lists it. When all rows of the email and of its variants and translations are back, delete their rows from that table. If you left rows out, the email stays rejected, because it has fewer rows than its sent count. Do not clone it to get around this, because a clone goes to everyone in its segments.
 
 ### Segment emails and `--email-stats`
 A segment email goes to the contacts in its segments who have no `email_stats` row for it. `--email-stats` deletes these rows for closed emails: emails that are unpublished, or whose end date passed more than `--days-old` days ago. If such an email sends again, it goes again to the same contacts. While this plugin is enabled, Mautic rejects publishing it again (see below). Every run with `--email-stats`, also a dry run, prints a warning about this.
