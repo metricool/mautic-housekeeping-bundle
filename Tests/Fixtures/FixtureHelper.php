@@ -21,6 +21,7 @@ use Mautic\PageBundle\Entity\Hit;
 use Mautic\PluginBundle\Entity\Integration;
 use Mautic\PluginBundle\Entity\Plugin;
 use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
+use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 
 final class FixtureHelper
 {
@@ -462,5 +463,33 @@ final class FixtureHelper
     public function createIpAddressWithId(int $id, string $ip = '192.0.2.1'): void
     {
         $this->em->getConnection()->insert(MAUTIC_TABLE_PREFIX.'ip_addresses', ['id' => $id, 'ip_address' => $ip, 'ip_details' => 'a:0:{}']);
+    }
+
+    /**
+     * Creates a table as another application would in the same database, with two rows from 2020 and the free space of a deleted third one.
+     * It is a MyISAM table, because the database always knows the exact free space of one, and only an optimization gives that space back.
+     *
+     * @param string $table the full table name, which gets no Mautic prefix
+     *
+     * @return void
+     */
+    public function createOtherApplicationTable(string $table): void
+    {
+        $connection = $this->em->getConnection();
+        $connection->executeStatement('CREATE TABLE '.$table.' (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, date_added DATETIME NOT NULL) ENGINE = MyISAM');
+        $connection->executeStatement('INSERT INTO '.$table." (date_added) VALUES ('2020-01-01 00:00:00'), ('2020-01-01 00:00:00'), ('2020-01-01 00:00:00')");
+        $connection->executeStatement('DELETE FROM '.$table.' WHERE id = 1');
+    }
+
+    /**
+     * Returns the space that deleted rows left free inside a table, which an optimization brings down to 0.
+     *
+     * @param string $table the full table name
+     *
+     * @return int the free space in bytes
+     */
+    public function freeSpaceOf(string $table): int
+    {
+        return DatabaseValue::toInt($this->em->getConnection()->fetchOne('SELECT DATA_FREE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [$table]));
     }
 }

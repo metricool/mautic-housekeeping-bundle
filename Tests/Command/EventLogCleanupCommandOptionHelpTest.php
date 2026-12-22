@@ -54,7 +54,7 @@ final class EventLogCleanupCommandOptionHelpTest extends TestCase
         ];
         yield '--optimize-tables' => [
             'optimize-tables',
-            'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.',
+            'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. A table without the Mautic table prefix is left out. Needs a cleanup option. Has no effect on a dry run.',
         ];
         yield '--ip-slice' => [
             'ip-slice',

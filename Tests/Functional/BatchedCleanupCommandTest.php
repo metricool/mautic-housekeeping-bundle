@@ -235,6 +235,83 @@ final class BatchedCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
+     * Optimizes only the table the run changed, and leaves the rows and the free space of another application's table in the same database.
+     *
+     * @dataProvider otherApplicationTableProvider
+     *
+     * @param string $otherTable the full name of the other application's table
+     *
+     * @return void
+     */
+    #[DataProvider('otherApplicationTableProvider')]
+    public function testDoesNotOptimizeATableOfAnotherApplication(string $otherTable): void
+    {
+        $this->fixtureHelper->enablePlugin();
+        $this->fixtureHelper->createOtherApplicationTable($otherTable);
+
+        try {
+            $contact = $this->fixtureHelper->createContact('batched-shared@test.com');
+            $this->fixtureHelper->createLeadEventLog($contact, $this->fixtureHelper->daysAgo(400));
+
+            $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+                '--days-old'        => 30,
+                '--lead'            => true,
+                '--optimize-tables' => true,
+            ]);
+
+            $this->assertStringContainsString('Optimized the table the run changed: '.MAUTIC_TABLE_PREFIX.'lead_event_log.', $commandTester->getDisplay());
+            $this->assertSame(0, $commandTester->getStatusCode());
+            $this->assertGreaterThan(0, $this->fixtureHelper->freeSpaceOf($otherTable), 'The table '.$otherTable.' was optimized.');
+            $this->assertSame(2, DatabaseValue::toInt($this->em->getConnection()->fetchOne('SELECT COUNT(*) FROM '.$otherTable)));
+        } finally {
+            $this->em->getConnection()->executeStatement('DROP TABLE '.$otherTable);
+        }
+    }
+
+    /**
+     * Returns table names of another application: a Mautic table name without this installation's prefix, and one with a prefix of its own.
+     *
+     * @return \Generator<string, array{string}>
+     */
+    public static function otherApplicationTableProvider(): \Generator
+    {
+        yield 'a Mautic table name without the prefix' => ['lead_event_log'];
+        yield 'a prefix of its own' => ['shop_lead_event_log'];
+    }
+
+    /**
+     * Optimizes only the Mautic table when the delete also removes rows of another application's table through a cascading key.
+     *
+     * @return void
+     */
+    public function testDoesNotOptimizeATableOfAnotherApplicationThatACascadeChanged(): void
+    {
+        $connection    = $this->em->getConnection();
+        $pageHitsTable = MAUTIC_TABLE_PREFIX.'page_hits';
+
+        $this->fixtureHelper->enablePlugin();
+        $connection->executeStatement('CREATE TABLE shop_customer_notes ENGINE = InnoDB SELECT id AS hit_id FROM '.$pageHitsTable.' LIMIT 0');
+
+        try {
+            $connection->executeStatement('ALTER TABLE shop_customer_notes ADD FOREIGN KEY (hit_id) REFERENCES '.$pageHitsTable.' (id) ON DELETE CASCADE');
+            $hit = $this->fixtureHelper->createPageHit($this->fixtureHelper->createContact('batched-shared-cascade@test.com'), $this->fixtureHelper->daysAgo(400));
+            $connection->insert('shop_customer_notes', ['hit_id' => $hit->getId()]);
+
+            $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+                '--days-old'        => 30,
+                '--page-hits'       => true,
+                '--optimize-tables' => true,
+            ]);
+
+            $this->assertStringContainsString('Optimized the table the run changed: '.$pageHitsTable.'.', $commandTester->getDisplay());
+            $this->assertSame(0, $commandTester->getStatusCode());
+            $this->assertSame(0, DatabaseValue::toInt($connection->fetchOne('SELECT COUNT(*) FROM shop_customer_notes')));
+        } finally {
+            $connection->executeStatement('DROP TABLE shop_customer_notes');
+        }
+    }
+
+    /**
      * Deletes old event log rows of the listed object batch by batch and keeps rows of other objects and recent ones.
      *
      * @return void

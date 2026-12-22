@@ -19,3 +19,4 @@ suites:
                     - MauticPlugin\HousekeepingBundle\Tests\Features\IpAddressContext
                     - MauticPlugin\HousekeepingBundle\Tests\Features\CommandContext
                     - MauticPlugin\HousekeepingBundle\Tests\Features\ReopenContext
+                    - MauticPlugin\HousekeepingBundle\Tests\Features\SharedDatabaseContext

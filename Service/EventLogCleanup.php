@@ -2899,6 +2899,7 @@ class EventLogCleanup
 
     /**
      * Optimizes the given tables in one statement, and logs a failure before it throws it on.
+     * A table without this installation's prefix is left out, because it belongs to another application in the same database.
      *
      * @param list<string>    $tables the table names as in the database, with their prefix
      * @param OutputInterface $output prints the statement when verbose
@@ -2907,11 +2908,13 @@ class EventLogCleanup
      */
     public function optimizeTables(array $tables, OutputInterface $output): string
     {
-        if ([] === $tables) {
+        $ownTables = array_filter($tables, fn (string $table): bool => str_starts_with($table, $this->dbPrefix));
+
+        if ([] === $ownTables) {
             return 'The run changed no table, so none was optimized.';
         }
 
-        $sql = 'OPTIMIZE TABLE `'.implode('`, `', $tables).'`';
+        $sql = 'OPTIMIZE TABLE `'.implode('`, `', $ownTables).'`';
 
         if ($output->isVerbose()) {
             $output->writeln($sql);
@@ -2925,7 +2928,7 @@ class EventLogCleanup
             throw $throwable;
         }
 
-        return 'Optimized the '.(1 === count($tables) ? 'table' : count($tables).' tables').' the run changed: '.implode(', ', $tables).'.';
+        return 'Optimized the '.(1 === count($ownTables) ? 'table' : count($ownTables).' tables').' the run changed: '.implode(', ', $ownTables).'.';
     }
 
     /**
