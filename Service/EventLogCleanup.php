@@ -48,6 +48,11 @@ class EventLogCleanup
     private const MAX_ID_SPAN         = 50000;
 
     /**
+     * What a run prints while the plugin is disabled.
+     */
+    public const DISABLED_MESSAGE = 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
+
+    /**
      * The most IDs one statement that records cleaned emails lists, so MySQL keeps reading email_stats by its primary key.
      */
     private const RECORD_CHUNK = 1000;
@@ -290,6 +295,16 @@ class EventLogCleanup
     }
 
     /**
+     * Tells whether the plugin is disabled in Mautic's plugin management, so no step of a run may start.
+     *
+     * @return bool true when it is not published or cannot be found
+     */
+    public function isDisabled(): bool
+    {
+        return !$this->config->isPublished();
+    }
+
+    /**
      * Limits the lead_event_log cleanup to these values of its object column.
      *
      * @param list<string> $leadObjects the objects to clean
@@ -441,8 +456,8 @@ class EventLogCleanup
         $this->changedTables  = [];
         $this->cascadedTables = [];
 
-        if (!$this->config->isPublished()) {
-            return 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
+        if ($this->isDisabled()) {
+            return self::DISABLED_MESSAGE;
         }
 
         $this->queriesTemplate = $this->defaultQueries;

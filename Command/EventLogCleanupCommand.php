@@ -24,6 +24,8 @@ class EventLogCleanupCommand extends Command
 
     private const OPTIMIZE_ALONE_ERROR = '--optimize-tables needs a cleanup option, because it optimizes only the tables that the cleanup changes.';
 
+    private const DATABASE_ERROR = '<error>Deletion of Log Rows failed because of database error: %s</error>';
+
     /**
      * Sets up the command on the cleanup it runs.
      *
@@ -139,12 +141,12 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
-     * Reads the options, then runs the cleanup and the optimization they ask for.
+     * Reads the options, then runs the cleanup and the optimization they ask for. While the plugin is disabled, only the options are read.
      *
      * @param InputInterface  $input  the command input
      * @param OutputInterface $output prints the errors, the warnings and the results
      *
-     * @return int Command::SUCCESS, or Command::FAILURE when an option is wrong or a step fails
+     * @return int Command::SUCCESS, also while the plugin is disabled, or Command::FAILURE when an option is wrong or a step fails
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
@@ -152,6 +154,12 @@ class EventLogCleanupCommand extends Command
 
         if (null === $options) {
             return Command::FAILURE;
+        }
+
+        $disabledExitCode = $this->exitCodeWhenDisabled($output);
+
+        if (null !== $disabledExitCode) {
+            return $disabledExitCode;
         }
 
         $excludeEmails = $this->addSegmentEmails($options, $output);
@@ -167,6 +175,31 @@ class EventLogCleanupCommand extends Command
         }
 
         return $this->runOptimize($options, $output) ? Command::SUCCESS : Command::FAILURE;
+    }
+
+    /**
+     * Returns the exit code that ends the run before its first step while the plugin is disabled, and prints that it is not enabled.
+     * Prints the error instead when the plugin's state cannot be read.
+     *
+     * @param OutputInterface $output prints the message or the error
+     *
+     * @return int|null Command::SUCCESS while the plugin is disabled, Command::FAILURE when its state cannot be read, or null when the run can go on
+     */
+    private function exitCodeWhenDisabled(OutputInterface $output): ?int
+    {
+        try {
+            if (!$this->eventLogCleanup->isDisabled()) {
+                return null;
+            }
+        } catch (\Throwable $e) {
+            $output->writeln(sprintf(self::DATABASE_ERROR, $e->getMessage()));
+
+            return Command::FAILURE;
+        }
+
+        $output->writeln('<info>'.EventLogCleanup::DISABLED_MESSAGE.'</info>');
+
+        return Command::SUCCESS;
     }
 
     /**
@@ -225,7 +258,7 @@ class EventLogCleanupCommand extends Command
 
         $operations = $this->operationsOf($input, $campaignId, $leadObjects, $anonymousContacts, $ipAddresses);
 
-        if (!$this->checkCleanupChosen($operations, $optimizeTables, $output) || !$this->checkTokensCombination($operations, $output)) {
+        if (!$this->checkCleanupChosen($operations, $optimizeTables, $output) || !$this->checkTokensCombination($operations, $output) || !$this->checkSegmentEmailsCleanup($segmentEmailFields, $operations, $output)) {
             return null;
         }
 
@@ -450,25 +483,37 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
+     * Checks that --exclude-segment-emails comes with a cleanup that can keep the rows of an email, and prints the error when it does not.
+     *
+     * @param list<string>|null             $segmentEmailFields the filter fields of --exclude-segment-emails, or null when it is not given
+     * @param non-empty-array<string, bool> $operations         each operation, with true when it runs
+     * @param OutputInterface               $output             prints the error
+     *
+     * @return bool true when the option is not given or fits the operations
+     */
+    private function checkSegmentEmailsCleanup(?array $segmentEmailFields, array $operations, OutputInterface $output): bool
+    {
+        if (null === $segmentEmailFields || $operations[EventLogCleanup::EMAIL_STATS] || $operations[EventLogCleanup::EMAIL_STATS_TOKENS] || $operations[EventLogCleanup::PAGE_HITS]) {
+            return true;
+        }
+
+        $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
+
+        return false;
+    }
+
+    /**
      * Adds the emails the segment filters name to the excluded emails, after the given ones and each once, and reports them.
      *
      * @param CleanupOptions  $options the options of the run
      * @param OutputInterface $output  prints the error, or the emails found and the segments no email can keep
      *
-     * @return list<int>|false|null the excluded emails, null for none, false when the segment emails cannot be excluded
+     * @return list<int>|false|null the excluded emails, null for none, false when the segment filters cannot be read
      */
     private function addSegmentEmails(CleanupOptions $options, OutputInterface $output): array|false|null
     {
         if (null === $options->segmentEmailFields) {
             return $options->excludeEmails;
-        }
-
-        $operations = $options->operations;
-
-        if (!$operations[EventLogCleanup::EMAIL_STATS] && !$operations[EventLogCleanup::EMAIL_STATS_TOKENS] && !$operations[EventLogCleanup::PAGE_HITS]) {
-            $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
-
-            return false;
         }
 
         try {
@@ -549,7 +594,7 @@ class EventLogCleanupCommand extends Command
                 $options->archive
             );
         } catch (\Throwable $e) {
-            $output->writeln(sprintf('<error>Deletion of Log Rows failed because of database error: %s</error>', $e->getMessage()));
+            $output->writeln(sprintf(self::DATABASE_ERROR, $e->getMessage()));
 
             return false;
         }
