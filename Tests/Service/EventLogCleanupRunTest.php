@@ -25,6 +25,7 @@ final class EventLogCleanupRunTest extends TestCase
     private const IP_KEYS     = 'SELECT k.TABLE_SCHEMA = k.REFERENCED_TABLE_SCHEMA AS same_database, k.TABLE_SCHEMA AS child_schema, k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column FROM information_schema.KEY_COLUMN_USAGE k WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table';
     private const IP_TABLES   = "SELECT c.TABLE_NAME AS table_name, c.COLUMN_NAME AS column_name FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' AND c.COLUMN_NAME IN (:columns)";
     private const IP_UNUSED   = 'NOT EXISTS (SELECT 1 FROM prefix_table_page_hits u WHERE u.ip_id = a.id)';
+    private const IP_COLUMNS  = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
     private const DAYS        = ['daysOld' => \PDO::PARAM_INT];
     private const NAME_TYPES  = ['table' => \PDO::PARAM_STR];
     private const BATCH_TYPES = ['batchIds' => ArrayParameterType::INTEGER];
@@ -209,12 +210,12 @@ final class EventLogCleanupRunTest extends TestCase
         $connection = $this->scriptedConnection([
             ['query', 'SELECT MIN(id), MAX(id) FROM prefix_table_page_hits', [], [], [null, null]],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], self::NAME_TYPES, []],
-            ...self::archiveCreated('page_hits'),
+            ...self::archiveCreationCalls('page_hits'),
             ['query', 'SELECT prefix_table_page_hits.id FROM '.self::HITS.' AND prefix_table_page_hits.id > :lastId ORDER BY prefix_table_page_hits.id LIMIT 2', ['daysOld' => 4, 'lastId' => 0], self::DAYS + ['lastId' => \PDO::PARAM_INT], ['3']],
             ['query', 'SELECT prefix_table_page_hits.id FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId ORDER BY prefix_table_page_hits.id FOR UPDATE', $range, $rangeTypes, ['3']],
             ['query', 'INSERT INTO prefix_table_housekeeping_archive_page_hits SELECT prefix_table_page_hits.* FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId', $range, $rangeTypes, 1],
             ['query', 'DELETE LOW_PRIORITY prefix_table_page_hits FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId', $range, $rangeTypes, 1],
-            ...self::archiveCreated('ip_addresses'),
+            ...self::archiveCreationCalls('ip_addresses'),
             ...self::addressUsersRead(),
             ['query', 'SELECT MAX(id) FROM prefix_table_ip_addresses', [], [], '1025000'],
             ['query', 'SELECT a.id FROM prefix_table_ip_addresses a WHERE a.id > :lastId AND a.id <= :toId AND '.self::IP_UNUSED.' ORDER BY a.id LIMIT 1', ['lastId' => 0, 'toId' => 10000], ['lastId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT], ['10']],
@@ -253,15 +254,16 @@ final class EventLogCleanupRunTest extends TestCase
     }
 
     /**
-     * Returns the calls that create an archive table and compare its columns with its source.
+     * Returns the calls that find no address column to index in an archive table, create it, and compare its columns with its source.
      *
      * @param string $table the source table, without the prefix
      *
      * @return list<array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed}> the calls
      */
-    private static function archiveCreated(string $table): array
+    private static function archiveCreationCalls(string $table): array
     {
         return [
+            ['query', self::IP_COLUMNS, ['table' => 'prefix_table_'.$table, 'addresses' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR], []],
             ['query', 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_'.$table.' SELECT * FROM prefix_table_'.$table.' LIMIT 0', [], [], null],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_'.$table], self::NAME_TYPES, ['id']],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_'.$table], self::NAME_TYPES, ['id']],

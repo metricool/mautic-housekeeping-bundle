@@ -17,6 +17,7 @@ final class EventLogCleanupTest extends TestCase
 {
     private const COLUMNS_SQL = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION";
     private const KEYS_SQL    = 'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME';
+    private const IP_COLUMNS  = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
 
     private const CONTACT_COLUMNS_SQL   = 'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table';
     private const IDENTIFIER_FIELDS_SQL = "SELECT alias FROM prefix_table_lead_fields WHERE object = 'lead' AND is_unique_identifer = 1";
@@ -858,6 +859,7 @@ final class EventLogCleanupTest extends TestCase
             [
                 ['SELECT MIN(id), MAX(id) FROM prefix_table_email_stats_devices', [], [], $noRows],
                 [self::KEYS_SQL, ['table' => 'prefix_table_email_stats_devices'], $keysTypes, []],
+                self::addressColumnsQuery('email_stats_devices'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_stats_devices SELECT * FROM prefix_table_email_stats_devices LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_stats_devices'], $keysTypes, ['id', 'stat_id']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_email_stats_devices'], $keysTypes, ['id', 'stat_id']],
@@ -871,12 +873,15 @@ final class EventLogCleanupTest extends TestCase
                 ]],
                 [self::KEYS_SQL, ['table' => 'prefix_table_email_stat_replies'], $keysTypes, []],
                 [self::KEYS_SQL, ['table' => 'prefix_table_email_stats_devices'], $keysTypes, []],
+                self::addressColumnsQuery('email_stat_replies'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_stat_replies SELECT * FROM prefix_table_email_stat_replies LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_stat_replies'], $keysTypes, ['id', 'stat_id']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_email_stat_replies'], $keysTypes, ['id', 'stat_id']],
+                self::addressColumnsQuery('email_stats_devices'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_stats_devices SELECT * FROM prefix_table_email_stats_devices LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_stats_devices'], $keysTypes, ['id', 'stat_id']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_email_stats_devices'], $keysTypes, ['id', 'stat_id']],
+                self::addressColumnsQuery('email_stats'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_stats SELECT * FROM prefix_table_email_stats LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_stats'], $keysTypes, ['id', 'email_id']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_email_stats'], $keysTypes, ['id', 'email_id']],
@@ -900,6 +905,7 @@ final class EventLogCleanupTest extends TestCase
             [EventLogCleanup::EMAIL_STATS_TOKENS => true],
             [
                 ['SELECT MIN(id), MAX(id) FROM prefix_table_email_stats', [], [], $noRows],
+                self::addressColumnsQuery('email_stats'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_stats_tokens SELECT * FROM prefix_table_email_stats LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_stats_tokens'], ['table' => \PDO::PARAM_STR], ['id', 'tokens']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_email_stats'], ['table' => \PDO::PARAM_STR], ['id', 'tokens']],
@@ -960,6 +966,7 @@ final class EventLogCleanupTest extends TestCase
             [
                 $range,
                 [self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, []],
+                self::addressColumnsQuery('page_hits'),
                 $create,
                 ...$columns,
                 ...$batch,
@@ -974,9 +981,11 @@ final class EventLogCleanupTest extends TestCase
                 $range,
                 [self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, [['child_table' => 'prefix_table_hit_notes', 'child_column' => 'hit_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1']]],
                 [self::KEYS_SQL, ['table' => 'prefix_table_hit_notes'], $keysTypes, []],
+                self::addressColumnsQuery('hit_notes'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_hit_notes SELECT * FROM prefix_table_hit_notes LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_hit_notes'], $keysTypes, ['id', 'hit_id']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_hit_notes'], $keysTypes, ['id', 'hit_id']],
+                self::addressColumnsQuery('page_hits'),
                 $create,
                 ...$columns,
                 ...$batch,
@@ -1075,6 +1084,7 @@ final class EventLogCleanupTest extends TestCase
             [
                 $range,
                 [self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, []],
+                self::addressColumnsQuery('page_hits'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_page_hits SELECT * FROM prefix_table_page_hits LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_page_hits'], $keysTypes, ['id', 'email_id', 'date_hit']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, ['id', 'date_hit', 'email_id']],
@@ -1086,6 +1096,7 @@ final class EventLogCleanupTest extends TestCase
             [
                 $range,
                 [self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, []],
+                self::addressColumnsQuery('page_hits'),
                 ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_page_hits SELECT * FROM prefix_table_page_hits LIMIT 0', [], [], null],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_page_hits'], $keysTypes, ['id bigint unsigned NO', 'url varchar(191) YES utf8mb4 utf8mb4_unicode_ci']],
                 [self::COLUMNS_SQL, ['table' => 'prefix_table_page_hits'], $keysTypes, ['id bigint unsigned NO', 'url text YES utf8mb4 utf8mb4_unicode_ci']],
@@ -1309,6 +1320,23 @@ final class EventLogCleanupTest extends TestCase
             });
 
         return $connection;
+    }
+
+    /**
+     * Returns the query for the columns of a table whose foreign key points at ip_addresses, which finds none.
+     *
+     * @param string $table the table an archive table copies, without the prefix
+     *
+     * @return array{0: string, 1: array<string, string>, 2: array<string, int>, 3: list<string>} the query with its answer
+     */
+    private static function addressColumnsQuery(string $table): array
+    {
+        return [
+            self::IP_COLUMNS,
+            ['table' => 'prefix_table_'.$table, 'addresses' => 'prefix_table_ip_addresses'],
+            ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR],
+            [],
+        ];
     }
 
     /**

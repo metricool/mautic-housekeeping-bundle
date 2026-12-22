@@ -46,6 +46,34 @@ Feature: Unused IP addresses
     Then the IP address with the ID 5 is kept
     And "ip_addresses" has no archive
 
+  Scenario: A dry run lists an archive table with no index and adds none
+    Given unused IP addresses with the IDs "5, 1000010"
+    And an archive of "page_hits" with no index on its address column
+    When I run "mautic:housekeeping --ip-addresses --batch-size=10 --dry-run"
+    Then the command ends with exit code 0
+    And the output says "the real run stops. Run each statement below once before the real run:"
+    And the output gives the statement that indexes the archive of "page_hits"
+    And the archive of "page_hits" has no index on its address column
+    And the IP address with the ID 5 is kept
+    And the output says "1 ip_addresses rows would have been deleted. This is a dry run."
+
+  Scenario: A real run stops on an archive table with no index and deletes no address
+    Given unused IP addresses with the IDs "5, 1000010"
+    And an archive of "page_hits" with no index on its address column
+    When I run "mautic:housekeeping --ip-addresses --batch-size=10"
+    Then the command ends with exit code 1
+    And the output says "Run each statement below once, then run the command again:"
+    And the output gives the statement that indexes the archive of "page_hits"
+    And the archive of "page_hits" has no index on its address column
+    And the IP address with the ID 5 is kept
+
+  Scenario: The archive run indexes the address column of an archive table it creates
+    Given a contact "archive-ip@example.com"
+    And "archive-ip@example.com" visited a page 400 days ago
+    When I run "mautic:housekeeping --page-hits --batch-size=10 --archive"
+    Then the archive of "page_hits" holds 1 row
+    And the archive of "page_hits" has an index on its address column
+
   Scenario: A slice needs the IP address cleanup
     When I run "mautic:housekeeping --lead --ip-slice=1/2"
     Then the output says "--ip-slice needs --ip-addresses."

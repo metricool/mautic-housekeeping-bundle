@@ -20,6 +20,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 {
     private const KEYS_SQL       = 'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME';
     private const COLUMNS_SQL    = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION";
+    private const IP_COLUMNS_SQL = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
     private const IP_KEYS_SQL    = 'SELECT k.TABLE_SCHEMA = k.REFERENCED_TABLE_SCHEMA AS same_database, k.TABLE_SCHEMA AS child_schema, k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column FROM information_schema.KEY_COLUMN_USAGE k WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table';
     private const IP_TABLES_SQL  = "SELECT c.TABLE_NAME AS table_name, c.COLUMN_NAME AS column_name FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' AND c.COLUMN_NAME IN (:columns)";
     private const IP_INDEXES_SQL = 'SELECT DISTINCT TABLE_NAME AS table_name, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND SEQ_IN_INDEX = 1 AND COLUMN_NAME IN (:columns)';
@@ -71,7 +72,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
         $this->assertSame(
             '0 ip_addresses rows have been deleted.'.self::CHECKED_ALL,
-            $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createVerboseOutput($lines), null, 2)
+            $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createRecordingOutput($lines), null, 2)
         );
         $this->assertContains('Tables that can hold an ip_addresses ID: prefix_table_email_stats.ip_id, prefix_table_housekeeping_archive_page_hits.ip_id, prefix_table_page_hits.ip_id', $lines);
         $this->assertContains('Checking ip_addresses IDs up to 25000, slice 1 of 1, in blocks of 100000. The newest 1000000 IDs are left out.', $lines);
@@ -150,47 +151,51 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     }
 
     /**
-     * Adds an index to the archive table that has none, with a short lock wait timeout that is put back afterwards.
+     * Stops a real run before it reads any ID when an archive table has no index on its address column, names only that table, and adds no index.
      *
      * @return void
      */
-    public function testAddsAnIndexOnlyToArchiveTablesThatLackOne(): void
+    public function testStopsARealRunOnAnArchiveTableWithNoIndex(): void
     {
         $connection = $this->createIpConnection([
             [self::IP_KEYS_SQL, ['table' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR], self::keys()],
             [self::IP_TABLES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows('prefix_table_page_hits', 'prefix_table_email_stats', 'prefix_table_housekeeping_archive_page_hits', 'prefix_table_housekeeping_archive_email_stats_devices')],
             [self::IP_INDEXES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows('prefix_table_page_hits', 'prefix_table_email_stats', 'prefix_table_housekeeping_archive_page_hits')],
-            ['SELECT @@SESSION.lock_wait_timeout', [], [], '50'],
-            self::statement('SET SESSION lock_wait_timeout = 30'),
-            self::statement('ALTER TABLE prefix_table_housekeeping_archive_email_stats_devices ADD INDEX housekeeping_ip_id (ip_id), ALGORITHM=INPLACE, LOCK=NONE'),
-            self::statement('SET SESSION lock_wait_timeout = 50'),
-            [self::MAX_SQL, [], [], null],
         ], 0, 0, 0);
 
-        $this->assertSame('0 ip_addresses rows have been deleted.'.self::CHECKED_NONE, $this->runIpCleanup($connection));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/\A'.preg_quote('Cannot clean prefix_table_ip_addresses, because the address column of these archive tables has no index: prefix_table_housekeeping_archive_email_stats_devices.ip_id. Without it, each address check reads the whole table. Run each statement below once, then run the command again:'."\n".'ALTER TABLE `prefix_table_housekeeping_archive_email_stats_devices` ADD INDEX `housekeeping_ip_id` (`ip_id`), ALGORITHM=INPLACE, LOCK=NONE', '/').'\z/');
+
+        $this->runIpCleanup($connection);
     }
 
     /**
-     * Puts the lock wait timeout back and stops before any read of the IDs when an index cannot be added.
+     * Prints, on a dry run, the archive table with no index on its address column and the statement that adds it, then counts as before without adding any index.
      *
      * @return void
      */
-    public function testRestoresTheLockWaitTimeoutWhenAnIndexCannotBeAdded(): void
+    public function testDryRunReportsAnArchiveTableWithNoIndexAndAddsNone(): void
     {
+        $unused     = 'NOT EXISTS (SELECT 1 FROM prefix_table_email_stats u WHERE u.ip_id = a.id) AND NOT EXISTS (SELECT 1 FROM prefix_table_housekeeping_archive_page_hits u WHERE u.ip_id = a.id) AND NOT EXISTS (SELECT 1 FROM prefix_table_page_hits u WHERE u.ip_id = a.id)';
+        $count      = 'SELECT COUNT(*) FROM prefix_table_ip_addresses a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused;
         $connection = $this->createIpConnection([
             [self::IP_KEYS_SQL, ['table' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR], self::keys()],
             [self::IP_TABLES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows('prefix_table_page_hits', 'prefix_table_email_stats', 'prefix_table_housekeeping_archive_page_hits')],
             [self::IP_INDEXES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows('prefix_table_page_hits', 'prefix_table_email_stats')],
-            ['SELECT @@SESSION.lock_wait_timeout', [], [], '50'],
-            self::statement('SET SESSION lock_wait_timeout = 30'),
-            self::statement('ALTER TABLE prefix_table_housekeeping_archive_page_hits ADD INDEX housekeeping_ip_id (ip_id), ALGORITHM=INPLACE, LOCK=NONE', new \RuntimeException('Lock wait timeout exceeded')),
-            self::statement('SET SESSION lock_wait_timeout = 50'),
+            [self::MAX_SQL, [], [], '1005000'],
+            [$count, ['lastId' => 0, 'toId' => 5000], self::WINDOW_TYPES, '3'],
         ], 0, 0, 0);
 
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Lock wait timeout exceeded');
+        $lines = [];
 
-        $this->runIpCleanup($connection);
+        $this->assertSame(
+            '3 ip_addresses rows would have been deleted. This is a dry run. The ip_addresses cleanup checked every ID up to 5000 and left out the newest 1000000 IDs.',
+            $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, true, [EventLogCleanup::IP_ADDRESSES => true], $this->createRecordingOutput($lines, false), null, 2)
+        );
+        $this->assertSame([
+            '<comment>Warning: the address column of these archive tables has no index: prefix_table_housekeeping_archive_page_hits.ip_id. Without it, each address check reads the whole table, and the real run stops. Run each statement below once before the real run:</comment>',
+            'ALTER TABLE `prefix_table_housekeeping_archive_page_hits` ADD INDEX `housekeeping_ip_id` (`ip_id`), ALGORITHM=INPLACE, LOCK=NONE',
+        ], $lines);
     }
 
     /**
@@ -402,7 +407,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
         $this->assertSame(
             '3 ip_addresses rows have been deleted. Stopped at the limit of 3 rows for this run. Any rows left wait for the next run. The ip_addresses cleanup stopped at ID 30, before it checked every ID up to 25000.',
-            $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createVerboseOutput($lines), null, 2, 3)
+            $this->createEventLogCleanup($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createRecordingOutput($lines), null, 2, 3)
         );
         $this->assertContains('IDs 1 to 30: 3 deleted, 0 kept for a later run.', $lines);
         $this->assertNotContains('IDs 1 to 25000: 3 deleted, 0 kept for a later run.', $lines);
@@ -433,7 +438,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
 
         $this->assertSame(
             '1 ip_addresses rows have been deleted. Stopped at the limit of 1 rows for this run. Any rows left wait for the next run. The ip_addresses cleanup stopped at ID 100010, before it checked all of slice 2 of 3 of the IDs up to 250000.',
-            $eventLogCleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createVerboseOutput($lines), null, 2, 1)
+            $eventLogCleanup->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->createRecordingOutput($lines), null, 2, 1)
         );
         $this->assertContains('IDs 100001 to 100010: 1 deleted, 0 kept for a later run.', $lines);
     }
@@ -626,7 +631,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     public function testArchiveCopiesTheDeletedAddressesInTheSameTransaction(): void
     {
         $connection = $this->createIpConnection([
-            ...self::archivePrepared(),
+            ...self::archiveCreationQueries(),
             ...self::usersFound(),
             self::select(0, 10000, ['10']),
             ...self::waitsLimited(),
@@ -645,7 +650,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
             '1 ip_addresses rows have been deleted. Every deleted or changed row was copied to a housekeeping_archive_ table first.'.self::CHECKED_ALL,
             $this->runIpCleanup($connection, 2, null, true)
         );
-        $this->assertSame([self::ISOLATION_SQL, 'begin', self::LOCK_SQL, self::CHECK_SQL, self::IP_KEYS_SQL, self::IP_TABLES_SQL, self::COPY_SQL, self::DELETE_SQL, 'commit'], array_slice($this->events, 9, 9));
+        $this->assertSame([self::ISOLATION_SQL, 'begin', self::LOCK_SQL, self::CHECK_SQL, self::IP_KEYS_SQL, self::IP_TABLES_SQL, self::COPY_SQL, self::DELETE_SQL, 'commit'], array_slice($this->events, 10, 9));
         $this->assertNotContains(self::KEYS_SQL, $this->events);
     }
 
@@ -657,7 +662,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     public function testRollsBackWhenTheArchiveCopyDiffers(): void
     {
         $connection = $this->createIpConnection([
-            ...self::archivePrepared(),
+            ...self::archiveCreationQueries(),
             ...self::usersFound(),
             self::select(0, 10000, ['10']),
             ...self::waitsLimited(),
@@ -691,7 +696,7 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     public function testRollsBackWhenOnlyOneArchiveCountIsWrong(int $copiedRows, int $deletedRows, string $message): void
     {
         $connection = $this->createIpConnection([
-            ...self::archivePrepared(),
+            ...self::archiveCreationQueries(),
             ...self::usersFound(),
             self::select(0, 10000, ['10']),
             ...self::waitsLimited(),
@@ -905,16 +910,17 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     }
 
     /**
-     * Returns the queries that make the archive table of ip_addresses. They read no delete rule of the keys, since no key acts on the delete of an unused address.
+     * Returns the queries that make the archive table of ip_addresses, which has no column to index. They read no delete rule of the keys, since no key acts on the delete of an unused address.
      *
      * @return list<list<mixed>> the queries with their answers
      */
-    private static function archivePrepared(): array
+    private static function archiveCreationQueries(): array
     {
         $keysTypes = ['table' => \PDO::PARAM_STR];
         $columns   = ['id int(10) unsigned NO', 'ip_address varchar(45) NO utf8mb4 utf8mb4_unicode_ci', 'ip_details longtext YES utf8mb4 utf8mb4_unicode_ci'];
 
         return [
+            [self::IP_COLUMNS_SQL, ['table' => 'prefix_table_ip_addresses', 'addresses' => 'prefix_table_ip_addresses'], $keysTypes + ['addresses' => \PDO::PARAM_STR], []],
             ['CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_ip_addresses SELECT * FROM prefix_table_ip_addresses LIMIT 0', [], [], null],
             [self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_ip_addresses'], $keysTypes, $columns],
             [self::COLUMNS_SQL, ['table' => 'prefix_table_ip_addresses'], $keysTypes, $columns],
@@ -1146,17 +1152,18 @@ final class EventLogCleanupIpAddressesTest extends TestCase
     }
 
     /**
-     * Returns a verbose output that adds every line it is given to $lines.
+     * Returns an output that adds every line it is given to $lines.
      *
-     * @param list<string> $lines the lines written so far
+     * @param list<string> $lines     the lines written so far
+     * @param bool         $isVerbose true for a verbose output
      *
      * @return OutputInterface the output
      */
-    private function createVerboseOutput(array &$lines): OutputInterface
+    private function createRecordingOutput(array &$lines, bool $isVerbose = true): OutputInterface
     {
         $output = $this->createMock(OutputInterface::class);
         $output->method('isVerbose')
-            ->willReturn(true);
+            ->willReturn($isVerbose);
         $output->method('writeln')
             ->willReturnCallback(static function (string $line) use (&$lines): void {
                 $lines[] = $line;

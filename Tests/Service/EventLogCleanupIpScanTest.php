@@ -27,6 +27,8 @@ final class EventLogCleanupIpScanTest extends TestCase
     private const RESTORE_SQL    = 'SET SESSION innodb_lock_wait_timeout = 50, lock_wait_timeout = 3600';
     private const WINDOW_TYPES   = ['lastId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT];
     private const BATCH_TYPES    = ['batchIds' => ArrayParameterType::INTEGER];
+    private const ALTER_STATS    = 'ALTER TABLE `prefix_table_housekeeping_archive_email_stats` ADD INDEX `housekeeping_ip_id` (`ip_id`), ALGORITHM=INPLACE, LOCK=NONE';
+    private const ALTER_HITS     = 'ALTER TABLE `prefix_table_housekeeping_archive_page_hits` ADD INDEX `housekeeping_ip_id` (`ip_id`), ALGORITHM=INPLACE, LOCK=NONE';
 
     /**
      * Puts the lock waits back when a batch of a later range fails, although they were lowered in an earlier range.
@@ -106,49 +108,107 @@ final class EventLogCleanupIpScanTest extends TestCase
     }
 
     /**
-     * Adds the missing indexes of two archive tables in their sorted order, between the lowered and the restored lock wait, and prints each statement before it runs.
+     * Stops a real run before it reads the highest ID when two archive tables have no index, names both in sorted order with the statement for each, and adds no index.
      *
      * @return void
      */
-    public function testAddsTheMissingArchiveIndexesInSortedOrder(): void
+    public function testStopsARealRunOnEveryArchiveTableWithNoIndex(): void
     {
         $users      = ['prefix_table_email_stats', ...self::ARCHIVES, 'prefix_table_page_hits'];
-        $alterStats = 'ALTER TABLE prefix_table_housekeeping_archive_email_stats ADD INDEX housekeeping_ip_id (ip_id), ALGORITHM=INPLACE, LOCK=NONE';
-        $alterHits  = 'ALTER TABLE prefix_table_housekeeping_archive_page_hits ADD INDEX housekeeping_ip_id (ip_id), ALGORITHM=INPLACE, LOCK=NONE';
         $connection = $this->scriptedConnection([
             ...self::usersRead($users),
             ['query', self::IP_INDEXES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows(self::KEYED)],
-            ['query', 'SELECT @@SESSION.lock_wait_timeout', [], [], '50'],
-            ['statement', 'SET SESSION lock_wait_timeout = 30', [], [], 0],
-            ['statement', $alterStats, [], [], 0],
-            ['statement', $alterHits, [], [], 0],
-            ['statement', 'SET SESSION lock_wait_timeout = 50', [], [], 0],
+        ], 0, 0, 0);
+
+        try {
+            $this->cleanupOn($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->scriptedOutput(true), null, 2);
+            $this->fail('The run did not stop on the archive tables with no index.');
+        } catch (\RuntimeException $caught) {
+            $this->assertSame(
+                'Cannot clean prefix_table_ip_addresses, because the address column of these archive tables has no index: prefix_table_housekeeping_archive_email_stats.ip_id, prefix_table_housekeeping_archive_page_hits.ip_id. Without it, each address check reads the whole table. Run each statement below once, then run the command again:'."\n".self::ALTER_STATS."\n".self::ALTER_HITS,
+                $caught->getMessage()
+            );
+        }
+
+        $this->assertSame(['query: '.self::IP_KEYS_SQL, 'query: '.self::IP_TABLES_SQL, 'query: '.self::IP_INDEXES_SQL], $this->events);
+    }
+
+    /**
+     * Quotes the names in the statement a stopped run gives, so it also runs for an address column named with a reserved word.
+     *
+     * @return void
+     */
+    public function testQuotesAReservedColumnNameInTheIndexStatement(): void
+    {
+        $columnRows = [
+            ['table_name' => 'prefix_table_page_hits', 'column_name' => 'key'],
+            ['table_name' => 'prefix_table_housekeeping_archive_page_hits', 'column_name' => 'key'],
+        ];
+        $connection = $this->scriptedConnection([
+            ['query', self::IP_KEYS_SQL, ['table' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR], [
+                ['same_database' => '1', 'child_schema' => 'mautic', 'child_table' => 'prefix_table_page_hits', 'child_column' => 'key', 'referenced_column' => 'id'],
+            ]],
+            ['query', self::IP_TABLES_SQL, ['columns' => ['key']], ['columns' => ArrayParameterType::STRING], $columnRows],
+            ['query', self::IP_INDEXES_SQL, ['columns' => ['key']], ['columns' => ArrayParameterType::STRING], [$columnRows[0]]],
+        ], 0, 0, 0);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("\n".'ALTER TABLE `prefix_table_housekeeping_archive_page_hits` ADD INDEX `housekeeping_key` (`key`), ALGORITHM=INPLACE, LOCK=NONE');
+
+        $this->cleanupOn($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->scriptedOutput(false), null, 2);
+    }
+
+    /**
+     * Prints, on a dry run, the two archive tables with no index in sorted order and the statement for each, before it counts, and adds no index.
+     *
+     * @return void
+     */
+    public function testPrintsEveryArchiveTableWithNoIndexOnADryRun(): void
+    {
+        $users      = ['prefix_table_email_stats', ...self::ARCHIVES, 'prefix_table_page_hits'];
+        $count      = 'SELECT COUNT(*) FROM prefix_table_ip_addresses a WHERE a.id > :lastId AND a.id <= :toId AND '.self::unused($users);
+        $connection = $this->scriptedConnection([
+            ...self::usersRead($users),
+            ['query', self::IP_INDEXES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows(self::KEYED)],
             ['query', self::MAX_SQL, [], [], null],
         ], 0, 0, 0);
 
         $this->assertSame(
-            '0 ip_addresses rows have been deleted. The ip_addresses cleanup checked no IDs, because none is older than the newest 1000000.',
-            $this->cleanupOn($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::IP_ADDRESSES => true], $this->scriptedOutput(true), null, 2)
+            '0 ip_addresses rows would have been deleted. This is a dry run. The ip_addresses cleanup checked no IDs, because none is older than the newest 1000000.',
+            $this->cleanupOn($connection)->deleteEventLogEntries(4, null, true, [EventLogCleanup::IP_ADDRESSES => true], $this->scriptedOutput(true))
         );
         $this->assertSame([
+            'query: '.self::IP_KEYS_SQL,
+            'query: '.self::IP_TABLES_SQL,
             'query: '.self::IP_INDEXES_SQL,
-            'query: SELECT @@SESSION.lock_wait_timeout',
-            'line: SET SESSION lock_wait_timeout = 30',
-            'statement: SET SESSION lock_wait_timeout = 30',
-            'line: '.$alterStats,
-            'statement: '.$alterStats,
-            'line: '.$alterHits,
-            'statement: '.$alterHits,
-            'line: SET SESSION lock_wait_timeout = 50',
-            'statement: SET SESSION lock_wait_timeout = 50',
+            'line: <comment>Warning: the address column of these archive tables has no index: prefix_table_housekeeping_archive_email_stats.ip_id, prefix_table_housekeeping_archive_page_hits.ip_id. Without it, each address check reads the whole table, and the real run stops. Run each statement below once before the real run:</comment>',
+            'line: '.self::ALTER_STATS,
+            'line: '.self::ALTER_HITS,
             'line: Tables that can hold an ip_addresses ID: '.implode(', ', array_map(static fn (string $table): string => $table.'.ip_id', $users)),
             'query: '.self::MAX_SQL,
-            'line: '.self::selectSql($users, 2),
-            'line: '.self::ISOLATION_SQL,
-            'line: '.self::LOCK_SQL,
-            'line: '.self::checkSql($users),
-            'line: '.self::DELETE_SQL,
-        ], array_slice($this->events, 2));
+            'line: '.$count,
+        ], $this->events);
+    }
+
+    /**
+     * Prints no warning on a dry run when every archive table has an index on its address column.
+     *
+     * @return void
+     */
+    public function testPrintsNoWarningOnADryRunWhenEveryArchiveTableHasAnIndex(): void
+    {
+        $users      = ['prefix_table_email_stats', ...self::ARCHIVES, 'prefix_table_page_hits'];
+        $connection = $this->scriptedConnection([
+            ...self::usersRead($users),
+            ['query', self::IP_INDEXES_SQL, ['columns' => ['ip_id']], ['columns' => ArrayParameterType::STRING], self::rows($users)],
+            ['query', self::MAX_SQL, [], [], null],
+        ], 0, 0, 0);
+
+        $this->assertSame(
+            '0 ip_addresses rows would have been deleted. This is a dry run. The ip_addresses cleanup checked no IDs, because none is older than the newest 1000000.',
+            $this->cleanupOn($connection)->deleteEventLogEntries(4, null, true, [EventLogCleanup::IP_ADDRESSES => true], $this->scriptedOutput(false))
+        );
+        $this->assertSame(['query: '.self::IP_KEYS_SQL, 'query: '.self::IP_TABLES_SQL, 'query: '.self::IP_INDEXES_SQL, 'query: '.self::MAX_SQL], $this->events);
     }
 
     /**
