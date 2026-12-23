@@ -92,6 +92,7 @@ class EventLogCleanup
     public const IP_SLICE_BLOCK        = 100000;
     private const IP_SCAN_SPAN         = 10000;
     private const IP_INDEX_PREFIX      = 'housekeeping_';
+    private const LONGEST_INDEX_NAME   = 64;
     private const IP_LOCK_WAIT_TIMEOUT = 30;
     private const IP_WINDOW_TYPES      = ['lastId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT];
     private const IP_ISOLATION         = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
@@ -1203,7 +1204,8 @@ class EventLogCleanup
 
     /**
      * Builds the definition of the index the ip_addresses cleanup needs on an archive table column that can hold an address ID.
-     * The index is named after the column, cut at the 64 characters MySQL allows.
+     * The index is named after the column. A name above the 64 characters MySQL allows is cut and ends with a hash of the column,
+     * so two columns with the same long beginning get two index names.
      *
      * @param string $column the column that can hold an address ID
      *
@@ -1211,7 +1213,14 @@ class EventLogCleanup
      */
     private function archiveIndexDefinition(string $column): string
     {
-        return 'INDEX '.$this->quotedName(mb_substr(self::IP_INDEX_PREFIX.$column, 0, 64)).' ('.$this->quotedName($column).')';
+        $indexName = self::IP_INDEX_PREFIX.$column;
+
+        if (mb_strlen($indexName) > self::LONGEST_INDEX_NAME) {
+            $hashSuffix = '_'.hash('crc32b', $column);
+            $indexName  = mb_substr($indexName, 0, self::LONGEST_INDEX_NAME - strlen($hashSuffix)).$hashSuffix;
+        }
+
+        return 'INDEX '.$this->quotedName($indexName).' ('.$this->quotedName($column).')';
     }
 
     /**

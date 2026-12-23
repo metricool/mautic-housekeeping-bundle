@@ -48,21 +48,48 @@ final class EventLogCleanupArchiveIndexTest extends TestCase
     }
 
     /**
-     * Quotes the index and column names, so a reserved word, a dash or a backtick in a column name is valid,
-     * and cuts the index name at the 64 characters MySQL allows.
+     * Quotes the index and column names, so a reserved word, a dash or a backtick in a column name is valid.
      *
      * @return void
      */
     public function testQuotesTheNamesOfAnArchiveIndexAndItsColumn(): void
     {
-        $longColumn = str_repeat("\u{E9}", 52);
         $connection = $this->scriptedConnection([
             ['query', self::RANGE_HITS, [], [], [null, null]],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], self::NAME_TYPES, []],
             ...self::archiveCreationCalls(
                 'page_hits',
-                ['key', 'odd`ip', 'visitor-ip', $longColumn],
-                ' (INDEX `housekeeping_key` (`key`), INDEX `housekeeping_odd``ip` (`odd``ip`), INDEX `housekeeping_visitor-ip` (`visitor-ip`), INDEX `housekeeping_'.str_repeat("\u{E9}", 51).'` (`'.$longColumn.'`))'
+                ['key', 'odd`ip', 'visitor-ip'],
+                ' (INDEX `housekeeping_key` (`key`), INDEX `housekeeping_odd``ip` (`odd``ip`), INDEX `housekeeping_visitor-ip` (`visitor-ip`))'
+            ),
+            ['query', self::SELECT_HITS, ['daysOld' => 4, 'lastId' => 0], self::LIST_TYPES, []],
+        ], 0, 0, 0);
+
+        $this->assertSame(
+            self::NOTHING_ARCHIVED_MESSAGE,
+            $this->cleanupOn($connection)->deleteEventLogEntries(4, null, false, [EventLogCleanup::PAGE_HITS => true], $this->scriptedOutput(false), null, 2, null, true)
+        );
+    }
+
+    /**
+     * Shortens an index name only above the 64 characters MySQL allows, and ends it with a hash of its column,
+     * so two address columns whose names begin with the same 51 characters get two index names.
+     *
+     * @return void
+     */
+    public function testGivesColumnsWithTheSameLongBeginningDistinctIndexNames(): void
+    {
+        $longestWholeColumn = str_repeat("\u{E9}", 51);
+        $firstLongColumn    = $longestWholeColumn.'a';
+        $secondLongColumn   = $longestWholeColumn."\u{E9}";
+        $shortenedBeginning = 'housekeeping_'.str_repeat("\u{E9}", 42);
+        $connection         = $this->scriptedConnection([
+            ['query', self::RANGE_HITS, [], [], [null, null]],
+            ['query', self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], self::NAME_TYPES, []],
+            ...self::archiveCreationCalls(
+                'page_hits',
+                [$longestWholeColumn, $firstLongColumn, $secondLongColumn],
+                ' (INDEX `housekeeping_'.$longestWholeColumn.'` (`'.$longestWholeColumn.'`), INDEX `'.$shortenedBeginning.'_fc8d1db3` (`'.$firstLongColumn.'`), INDEX `'.$shortenedBeginning.'_b3ad4581` (`'.$secondLongColumn.'`))'
             ),
             ['query', self::SELECT_HITS, ['daysOld' => 4, 'lastId' => 0], self::LIST_TYPES, []],
         ], 0, 0, 0);
