@@ -6,8 +6,8 @@ Mautic Housekeeping deletes old rows from Mautic's largest tables, so the databa
 This plugin provides a Mautic Housekeeping Command for database cleanup purposes.
 
 ## Requirements / Version Support
-- Mautic 5.2, 7.2 or 7.3
-- PHP 8.1 to 8.3 on Mautic 5.2, PHP 8.2 to 8.4 on Mautic 7.2, PHP 8.3 on Mautic 7.3
+- Mautic 7.2 or 7.3
+- PHP 8.2 to 8.4 on Mautic 7.2, PHP 8.3 on Mautic 7.3
 
 ## Installation
 ### Composer
@@ -66,7 +66,7 @@ Name at least one cleanup option from the list below. A run with none stops with
 ### Config parameters
 Set in `config/local.php`.
 ```
-housekeeping_skip_email_stats_tokens | Set to true to stop saving tokens in email_stats (Mautic 5.1+). Sending is not affected, but "view in browser" shows them unfilled and its links do not work. Stats already stored lose their tokens when saved again, for example when the email is opened. Default: false
+housekeeping_skip_email_stats_tokens | Set to true to stop saving tokens in email_stats. Sending is not affected, but "view in browser" shows them unfilled and its links do not work. Stats already stored lose their tokens when saved again, for example when the email is opened. Default: false
 ```
 
 ### Notice
@@ -152,13 +152,12 @@ A segment email goes to the contacts in its segments who have no `email_stats` r
 - It needs `--batch-size`. A dry run counts the links it would remove.
 
 #### Publishing such an email again is rejected
-While the plugin is published, Mautic rejects any change that lets a segment email send again after its rows went: publishing it, moving its end date later, or clearing its end date. The email form, the API, the publish toggle and Mautic 7's Schedule send window all show why, and say to clone the email and choose its segments instead. A clone has no rows, so it sends to everyone in its segments.
+While the plugin is published, Mautic rejects any change that lets a segment email send again after its rows went: publishing it, moving its end date later, or clearing its end date. The email form, the API, the publish toggle and the Schedule send window all show why, and say to clone the email and choose its segments instead. A clone has no rows, so it sends to everyone in its segments.
 - An email lost rows when `--email-stats` deleted some, or when it has fewer `email_stats` rows than its sent count, which covers rows deleted before this check existed. Mautic lowers the sent count when a send fails and its row goes.
 - Each run records the emails whose rows it deletes in `housekeeping_cleaned_emails`, in the same transaction as the delete.
 - Variants and translations count as one email here too: an email is rejected when any of them lost rows, or when the parent a save gives it lost rows.
 - Writes that skip the email form and Mautic's email events, such as API v2, are checked when Doctrine writes them. API v2 answers 422 with Mautic's generic error text, because Mautic shows the real message only for a few API errors.
 - A save that overlaps a cleanup batch on the same email waits for that batch, then fails, so it cannot publish rows the batch deleted.
-- On Mautic 5, the publish toggle answers with an error page instead of a message. The email stays unpublished.
 ```
 bin/console mautic:housekeeping --email-stats --unlink-segments --days-old=365 --batch-size=5000
 ```
@@ -249,9 +248,9 @@ A run without `--ip-slice` checks the whole table in one go. If it stops, run it
 ## Code checks
 The code passes PHPStan at its highest level (`phpstan.neon`) and Mautic's PHP-CS-Fixer rules (`.php-cs-fixer.php`), with one difference: `@return` tags that repeat the native type stay. Every function limits the complexity (`phpcs.xml.dist`, PHP_CodeSniffer). The tests (`phpunit.xml.dist`) are measured with mutation testing (`infection.json5`, Infection). Under Infection each worker, numbered from 1, uses its own test database, the `DB_NAME` database with the worker number added (`mautictest_1`, `mautictest_2` and so on), and its own local config file `config/local_<worker>.php` when Mautic's `config/paths_local.php` is `.github/mutation/paths_local.php`. The behaviour of each option is written as Gherkin features in `features/`, which Codeception runs (`codeception.yml`).
 
-The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests run on Mautic 7.2 and 7.3 with `phpunit.xml.dist` and on Mautic 5.2 with `phpunit-mautic5.xml.dist` (PHPUnit 9). The features run on both with `codeception.yml`. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
+The checks and the tests run from a Mautic install with its development dependencies, with the plugin in `plugins/HousekeepingBundle`. The tests (`phpunit.xml.dist`) and the features (`codeception.yml`) run on Mautic 7.2 and 7.3. Like Mautic's functional tests, they drop the test database that `DB_NAME` names and create it again. An exported `DB_NAME` wins over Mautic's `.env.test` files. The other checks run on Mautic 7.2. PHP_CodeSniffer and Infection are not part of Mautic's development dependencies.
 
-GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 5.2.4 with PHP 8.1, 8.2 and 8.3, on Mautic 7.2.0 and 7.3.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`. On each of these Mautic and PHP versions they also install Mautic in its production environment without a table prefix, then load the plugin. Mutation testing runs 4 workers and must finish within 15 minutes.
+GitHub Actions (`.github/workflows/ci.yaml`) run the tests and the features on Mautic 7.2.0 and 7.3.0 with PHP 8.3 and on the latest 7.2 release with PHP 8.2, 8.3 and 8.4, and the other checks with mutation testing on the latest 7.2 release, for every pull request and every push to `main`. On each of these Mautic and PHP versions they also install Mautic in its production environment without a table prefix, then load the plugin. Mutation testing runs 4 workers and must finish within 15 minutes.
 
 `.github/workflows/release.yaml` builds `mautic-housekeeping-bundle-<version>.zip` from each published release, with the plugin in a `HousekeepingBundle` folder, and attaches it to the release. It stops when the tag does not match the version in `Config/config.php`. On a pull request it only builds the ZIP.
 
