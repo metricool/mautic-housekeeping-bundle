@@ -12,6 +12,8 @@ use Symfony\Component\Console\Tester\CommandTester;
 
 final class EventLogCleanupCommandSegmentFieldsTest extends TestCase
 {
+    private const EMAIL_STATS_WARNING = 'Warning: --email-stats deletes the send records of closed emails. Mautic sends a segment email to every contact in its segments who has no send record, so do not send such an email again. While this plugin is enabled, Mautic rejects publishing it again. A clone has no send records either, so it goes to everyone in its segments. Choose its segments before you publish it.';
+
     /**
      * Reads the segment emails of the core filter fields first and then of each field of --exclude-segment-emails, once each.
      *
@@ -37,7 +39,7 @@ final class EventLogCleanupCommandSegmentFieldsTest extends TestCase
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
         $this->assertSame(0, $tester->execute(['--exclude-segment-emails' => $rawValue, '--email-stats' => true]));
-        $this->assertSame("Segment filters name 0 emails, which the run excludes too.\ndone", trim($tester->getDisplay()));
+        $this->assertSame("Segment filters name 0 emails, which the run excludes too.\n".self::EMAIL_STATS_WARNING."\ndone", trim($tester->getDisplay()));
     }
 
     /**

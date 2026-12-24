@@ -24,6 +24,7 @@ final class EventLogCleanupCountValuesTest extends TestCase
     private const BATCH_TYPES = ['batchIds' => ArrayParameterType::INTEGER];
     private const KEYS_SQL    = 'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME';
     private const COLUMNS_SQL = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION";
+    private const IP_COLUMNS  = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
 
     /**
      * Reads a dry-run count that the database returns as text as the number it holds.
@@ -105,9 +106,11 @@ final class EventLogCleanupCountValuesTest extends TestCase
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_lead_notes'], self::NAME_TYPES, []],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_leads'], self::NAME_TYPES, $keys],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_lead_notes'], self::NAME_TYPES, []],
+            ['query', self::IP_COLUMNS, ['table' => 'prefix_table_lead_notes', 'addresses' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR], []],
             ['query', 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_lead_notes SELECT * FROM prefix_table_lead_notes LIMIT 0', [], [], null],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_lead_notes'], self::NAME_TYPES, ['id', 'lead_id']],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_lead_notes'], self::NAME_TYPES, ['id', 'lead_id']],
+            ['query', self::IP_COLUMNS, ['table' => 'prefix_table_leads', 'addresses' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR], []],
             ['query', 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_leads SELECT * FROM prefix_table_leads LIMIT 0', [], [], null],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_leads'], self::NAME_TYPES, ['id', 'email']],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_leads'], self::NAME_TYPES, ['id', 'email']],

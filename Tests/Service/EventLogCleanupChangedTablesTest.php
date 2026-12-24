@@ -390,6 +390,39 @@ final class EventLogCleanupChangedTablesTest extends TestCase
     }
 
     /**
+     * Leaves out a table without this installation's prefix, which a cascade can reach in a shared database, and still optimizes the Mautic table after it.
+     *
+     * @return void
+     */
+    public function testDoesNotOptimizeATableWithoutThePrefix(): void
+    {
+        $connection = $this->scriptedConnection([
+            ['query', self::OPTIMIZE, [], [], []],
+        ], 0, 0, 0);
+
+        $this->assertSame(
+            'Optimized the 2 tables the run changed: prefix_table_leads, prefix_table_page_hits.',
+            $this->cleanupOn($connection)->optimizeTables(['prefix_table_leads', 'shop_customer_notes', 'prefix_table_page_hits'], $this->scriptedOutput(false))
+        );
+        $this->assertSame(['query: '.self::OPTIMIZE], $this->events);
+    }
+
+    /**
+     * Optimizes every table the run changed when Mautic's tables have no prefix.
+     *
+     * @return void
+     */
+    public function testOptimizesEveryChangedTableWithoutATablePrefix(): void
+    {
+        $connection = $this->scriptedConnection([
+            ['query', 'OPTIMIZE TABLE `page_hits`', [], [], []],
+        ], 0, 0, 0);
+        $cleanup = new EventLogCleanup($connection, null, $this->createStub(Config::class), $this->createStub(LoggerInterface::class));
+
+        $this->assertSame('Optimized the table the run changed: page_hits.', $cleanup->optimizeTables(['page_hits'], $this->scriptedOutput(false)));
+    }
+
+    /**
      * Says so when the run changed no table, and sends nothing to the database.
      *
      * @return void

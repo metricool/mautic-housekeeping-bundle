@@ -17,6 +17,7 @@ final class EventLogCleanupBatchLoopTest extends TestCase
     private const PROBE_HITS  = 'SELECT date_hit >= DATE_SUB(NOW(),INTERVAL :daysOld DAY) FROM prefix_table_page_hits WHERE id >= :probeId ORDER BY id LIMIT 1';
     private const KEYS_SQL    = 'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME';
     private const COLUMNS_SQL = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION";
+    private const IP_COLUMNS  = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
     private const CREATE      = 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_page_hits SELECT * FROM prefix_table_page_hits LIMIT 0';
     private const DELETE      = 'DELETE LOW_PRIORITY prefix_table_page_hits FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId';
     private const MATCH       = 'SELECT prefix_table_page_hits.id FROM '.self::HITS.' AND prefix_table_page_hits.id BETWEEN :fromId AND :toId ORDER BY prefix_table_page_hits.id FOR UPDATE';
@@ -38,6 +39,7 @@ final class EventLogCleanupBatchLoopTest extends TestCase
             ['query', self::PROBE_HITS, ['daysOld' => 4, 'probeId' => 1], self::PROBE_TYPES, '1'],
             ['query', self::PROBE_HITS, ['daysOld' => 4, 'probeId' => 1], self::PROBE_TYPES, '1'],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_page_hits'], self::NAME_TYPES, []],
+            ['query', self::IP_COLUMNS, ['table' => 'prefix_table_page_hits', 'addresses' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR], []],
             ['query', self::CREATE, [], [], null],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_page_hits'], self::NAME_TYPES, ['id']],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_page_hits'], self::NAME_TYPES, ['id']],
@@ -53,6 +55,7 @@ final class EventLogCleanupBatchLoopTest extends TestCase
             'query: '.self::PROBE_HITS,
             'query: '.self::PROBE_HITS,
             'query: '.self::KEYS_SQL,
+            'query: '.self::IP_COLUMNS,
             'query: '.self::CREATE,
             'query: '.self::COLUMNS_SQL,
             'query: '.self::COLUMNS_SQL,

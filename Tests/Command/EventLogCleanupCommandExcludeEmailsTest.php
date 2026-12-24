@@ -15,6 +15,8 @@ final class EventLogCleanupCommandExcludeEmailsTest extends TestCase
 {
     private const NO_VALID_ID_WARNING = 'Warning: --exclude-emails contained no valid IDs and will be ignored.';
 
+    private const EMAIL_STATS_WARNING = 'Warning: --email-stats deletes the send records of closed emails. Mautic sends a segment email to every contact in its segments who has no send record, so do not send such an email again. While this plugin is enabled, Mautic rejects publishing it again. A clone has no send records either, so it goes to everyone in its segments. Choose its segments before you publish it.';
+
     /**
      * Hands the cleanup every whole number above 0 of --exclude-emails, once each and in the order given, and skips the other parts.
      *
@@ -107,6 +109,6 @@ final class EventLogCleanupCommandExcludeEmailsTest extends TestCase
         $tester = new CommandTester(new EventLogCleanupCommand($cleanup));
 
         $this->assertSame(0, $tester->execute(['--exclude-emails' => '5,9', '--exclude-segment-emails' => null, '--email-stats' => true]));
-        $this->assertSame("Segment filters name 2 emails, which the run excludes too: 9, 3.\ndone", trim($tester->getDisplay()));
+        $this->assertSame("Segment filters name 2 emails, which the run excludes too: 9, 3.\n".self::EMAIL_STATS_WARNING."\ndone", trim($tester->getDisplay()));
     }
 }

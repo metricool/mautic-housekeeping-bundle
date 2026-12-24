@@ -15,6 +15,7 @@ final class EventLogCleanupBatchWriteTest extends TestCase
 
     private const KEYS_SQL        = 'SELECT k.TABLE_NAME AS child_table, k.COLUMN_NAME AS child_column, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, k.CONSTRAINT_SCHEMA = DATABASE() AS same_schema FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :table ORDER BY k.TABLE_NAME, k.COLUMN_NAME';
     private const COLUMNS_SQL     = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY ORDINAL_POSITION";
+    private const IP_COLUMNS_SQL  = 'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME';
     private const CONTACT_COLUMNS = 'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table';
     private const IDENTIFIERS     = "SELECT alias FROM prefix_table_lead_fields WHERE object = 'lead' AND is_unique_identifer = 1";
     private const ISOLATION       = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
@@ -88,7 +89,7 @@ final class EventLogCleanupBatchWriteTest extends TestCase
         $tagKeys    = [['child_table' => 'prefix_table_note_tags', 'child_column' => 'note_id', 'referenced_column' => 'id', 'delete_rule' => 'RESTRICT', 'same_schema' => '1']];
         $connection = $this->scriptedConnection([
             ...self::contactsPrepared(self::guardedKeys(), ['prefix_table_lead_notes' => $tagKeys]),
-            ...self::contactsArchived(self::guardedKeys(), ['prefix_table_lead_notes' => $tagKeys]),
+            ...self::contactArchiveCreationCalls(self::guardedKeys(), ['prefix_table_lead_notes' => $tagKeys]),
             ['query', self::selectSql($contacts, 'leads', 2), ['daysOld' => 30, 'lastId' => 0], self::LIST_TYPES, ['3']],
             ['statement', self::ISOLATION, [], [], 0],
             ['query', self::matchSql($contacts, 'leads'), ['daysOld' => 30, 'fromId' => 3, 'toId' => 3], self::RANGE_TYPES, ['3']],
@@ -117,7 +118,7 @@ final class EventLogCleanupBatchWriteTest extends TestCase
         $children   = ['prefix_table_lead_notes' => [], 'prefix_table_lead_tags' => []];
         $connection = $this->scriptedConnection([
             ...self::contactsPrepared($keys, $children),
-            ...self::contactsArchived($keys, $children),
+            ...self::contactArchiveCreationCalls($keys, $children),
             ['query', self::selectSql(self::CONTACTS, 'leads', 2), ['daysOld' => 30, 'lastId' => 0], self::LIST_TYPES, ['3', '4']],
             ...self::archivedContactBatch(3, 4, ['3', '4'], ['prefix_table_lead_notes' => 0, 'prefix_table_lead_tags' => 2]),
             ['query', self::selectSql(self::CONTACTS, 'leads', 2), ['daysOld' => 30, 'lastId' => 4], self::LIST_TYPES, ['5']],
@@ -185,8 +186,8 @@ final class EventLogCleanupBatchWriteTest extends TestCase
                 ['child_table' => 'prefix_table_hit_notes', 'child_column' => 'hit_id', 'referenced_column' => 'id', 'delete_rule' => 'CASCADE', 'same_schema' => '1'],
             ]],
             ['query', self::KEYS_SQL, ['table' => 'prefix_table_hit_notes'], self::NAME_TYPES, []],
-            ...self::archiveCreated('hit_notes'),
-            ...self::archiveCreated('page_hits'),
+            ...self::archiveCreationCalls('hit_notes'),
+            ...self::archiveCreationCalls('page_hits'),
             ['query', self::selectSql(self::HITS, 'page_hits', 2), ['daysOld' => 4, 'lastId' => 0], self::LIST_TYPES, ['10', '20']],
             ['query', self::matchSql(self::HITS, 'page_hits'), ['daysOld' => 4, 'fromId' => 10, 'toId' => 20], self::RANGE_TYPES, ['10', '15', '20']],
             ['query', 'SELECT COUNT(*) FROM prefix_table_hit_notes WHERE hit_id IN (:batchIds) FOR UPDATE', ['batchIds' => [10, 15]], self::BATCH_TYPES, '1'],
@@ -214,7 +215,7 @@ final class EventLogCleanupBatchWriteTest extends TestCase
         $rows       = self::STATS.' AND prefix_table_email_stats.id BETWEEN :fromId AND :toId';
         $devices    = 'prefix_table_email_stats_devices WHERE prefix_table_email_stats_devices.date_opened < DATE_SUB(NOW(),INTERVAL :daysOld DAY)';
         $connection = $this->scriptedConnection([
-            ...self::archiveCreated('email_list_xref'),
+            ...self::segmentLinksArchiveCreationCalls(),
             ['query', 'SELECT MIN(id), MAX(id) FROM prefix_table_email_stats_devices', [], [], [null, null]],
             ['query', self::selectSql($devices, 'email_stats_devices', 2), ['daysOld' => 4, 'lastId' => 0], self::LIST_TYPES, []],
             ['query', 'SELECT MIN(id), MAX(id) FROM prefix_table_email_stats', [], [], [null, null]],
@@ -319,7 +320,7 @@ final class EventLogCleanupBatchWriteTest extends TestCase
      *
      * @return list<array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed}> the calls
      */
-    private static function contactsArchived(array $keys, array $children): array
+    private static function contactArchiveCreationCalls(array $keys, array $children): array
     {
         $calls = [['query', self::KEYS_SQL, ['table' => 'prefix_table_leads'], self::NAME_TYPES, $keys]];
 
@@ -328,10 +329,10 @@ final class EventLogCleanupBatchWriteTest extends TestCase
         }
 
         foreach (array_keys($children) as $child) {
-            array_push($calls, ...self::archiveCreated(substr($child, strlen('prefix_table_'))));
+            array_push($calls, ...self::archiveCreationCalls(substr($child, strlen('prefix_table_'))));
         }
 
-        return [...$calls, ...self::archiveCreated('leads')];
+        return [...$calls, ...self::archiveCreationCalls('leads')];
     }
 
     /**
@@ -365,18 +366,33 @@ final class EventLogCleanupBatchWriteTest extends TestCase
     }
 
     /**
-     * Returns the calls that create an archive table and compare its columns with its source.
+     * Returns the calls that find no address column to index in an archive table, create it, and compare its columns with its source.
      *
      * @param string $table the source table, without the prefix
      *
      * @return list<array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed}> the calls
      */
-    private static function archiveCreated(string $table): array
+    private static function archiveCreationCalls(string $table): array
     {
         return [
+            ['query', self::IP_COLUMNS_SQL, ['table' => 'prefix_table_'.$table, 'addresses' => 'prefix_table_ip_addresses'], ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR], []],
             ['query', 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_'.$table.' SELECT * FROM prefix_table_'.$table.' LIMIT 0', [], [], null],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_'.$table], self::NAME_TYPES, ['id']],
             ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_'.$table], self::NAME_TYPES, ['id']],
+        ];
+    }
+
+    /**
+     * Returns the calls that create the archive table of the removed segment links and compare its columns with email_list_xref.
+     *
+     * @return list<array{0: string, 1: string, 2: array<string, mixed>, 3: array<string, int>, 4: mixed}> the calls
+     */
+    private static function segmentLinksArchiveCreationCalls(): array
+    {
+        return [
+            ['query', 'CREATE TABLE IF NOT EXISTS prefix_table_housekeeping_archive_email_list_xref SELECT * FROM prefix_table_email_list_xref LIMIT 0', [], [], null],
+            ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_housekeeping_archive_email_list_xref'], self::NAME_TYPES, ['id']],
+            ['query', self::COLUMNS_SQL, ['table' => 'prefix_table_email_list_xref'], self::NAME_TYPES, ['id']],
         ];
     }
 

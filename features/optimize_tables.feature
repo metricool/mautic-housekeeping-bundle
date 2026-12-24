@@ -22,6 +22,22 @@ Feature: Table optimization
     And the output says "lead_event_log."
     And "optimize@example.com" has 0 contact event logs
 
+  Scenario Outline: A table of another application in the same database is not optimized
+    Given Housekeeping is enabled
+    And another application has the table "<table>" in the same database
+    And a contact "optimize@example.com"
+    And "optimize@example.com" has a contact event log 400 days old
+    When I run "mautic:housekeeping --lead --optimize-tables"
+    Then the command ends with exit code 0
+    And the run optimized only the table "lead_event_log"
+    And the table "<table>" of the other application was not optimized
+    And the table "<table>" of the other application has 2 rows
+
+    Examples:
+      | table                |
+      | lead_event_log       |
+      | shop_lead_event_log  |
+
   Scenario: A cleanup that changes nothing optimizes nothing
     Given Housekeeping is enabled
     When I run "mautic:housekeeping --lead --optimize-tables"

@@ -48,6 +48,11 @@ class EventLogCleanup
     private const MAX_ID_SPAN         = 50000;
 
     /**
+     * What a run prints while the plugin is disabled.
+     */
+    public const DISABLED_MESSAGE = 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
+
+    /**
      * The most IDs one statement that records cleaned emails lists, so MySQL keeps reading email_stats by its primary key.
      */
     private const RECORD_CHUNK = 1000;
@@ -87,6 +92,7 @@ class EventLogCleanup
     public const IP_SLICE_BLOCK        = 100000;
     private const IP_SCAN_SPAN         = 10000;
     private const IP_INDEX_PREFIX      = 'housekeeping_';
+    private const LONGEST_INDEX_NAME   = 64;
     private const IP_LOCK_WAIT_TIMEOUT = 30;
     private const IP_WINDOW_TYPES      = ['lastId' => \PDO::PARAM_INT, 'toId' => \PDO::PARAM_INT];
     private const IP_ISOLATION         = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
@@ -290,6 +296,16 @@ class EventLogCleanup
     }
 
     /**
+     * Tells whether the plugin is disabled in Mautic's plugin management, so no step of a run may start.
+     *
+     * @return bool true when it is not published or cannot be found
+     */
+    public function isDisabled(): bool
+    {
+        return !$this->config->isPublished();
+    }
+
+    /**
      * Limits the lead_event_log cleanup to these values of its object column.
      *
      * @param list<string> $leadObjects the objects to clean
@@ -441,8 +457,8 @@ class EventLogCleanup
         $this->changedTables  = [];
         $this->cascadedTables = [];
 
-        if (!$this->config->isPublished()) {
-            return 'Mautic Housekeeping is currently not enabled. To use it, please enable the plugin in your Mautic plugin management.';
+        if ($this->isDisabled()) {
+            return self::DISABLED_MESSAGE;
         }
 
         $this->queriesTemplate = $this->defaultQueries;
@@ -1104,9 +1120,6 @@ class EventLogCleanup
      * A delete also copies the rows of each child table that a foreign key cascade empties with it.
      * The ip_addresses cleanup has no child rows to copy, because it deletes only addresses that no table uses, so no foreign key acts on its delete.
      * The anonymous contacts cleanup accepts a child table that further tables point at, because each batch checks that those tables have no row for it.
-     * The archive tables are made with CREATE TABLE ... SELECT, so they have the same columns as their source, with no keys, and generated columns become plain ones.
-     * Rows are copied by column position, so an archive table whose columns differ from its source in name, order, type, size, nullability,
-     * character set or collation is rejected. Without strict SQL mode a narrower column would cut values with only a warning.
      *
      * @param string $operation the operation to archive
      * @param string $table     the operation's table, with its prefix
@@ -1119,37 +1132,120 @@ class EventLogCleanup
         $children = [];
 
         if (!array_key_exists($operation, $this->update) && self::IP_ADDRESSES !== $operation) {
-            $guarded = self::ANONYMOUS_CONTACTS === $operation;
+            $isGuarded = self::ANONYMOUS_CONTACTS === $operation;
 
-            foreach ($this->findCascadeChildren($table, $guarded) as $child => $column) {
-                $below = [];
+            foreach ($this->findCascadeChildren($table, $isGuarded) as $child => $column) {
+                $keysToChild = [];
 
-                if ($guarded) {
+                if ($isGuarded) {
                     foreach ($this->readForeignKeys($child) as $key) {
-                        $below[] = ['table' => $key['child_table'], 'column' => $key['child_column'], 'referenced' => $key['referenced_column']];
+                        $keysToChild[] = ['table' => $key['child_table'], 'column' => $key['child_column'], 'referenced' => $key['referenced_column']];
                     }
                 } elseif ([] !== $this->findCascadeChildren($child)) {
                     throw new \RuntimeException('Cannot archive '.$table.', because a delete there cascades from '.$child.' to further tables.');
                 }
 
-                $children[] = ['table' => $this->archiveTableName(substr($child, strlen($this->dbPrefix))), 'source' => $child, 'column' => $column, 'below' => $below];
+                $children[] = ['table' => $this->archiveTableName(substr($child, strlen($this->dbPrefix))), 'source' => $child, 'column' => $column, 'below' => $keysToChild];
             }
         }
 
         $archiveTable = $this->archiveTableName($operation);
 
         foreach ([...$children, ['table' => $archiveTable, 'source' => $table]] as $copy) {
-            $this->connection->executeQuery('CREATE TABLE IF NOT EXISTS '.$copy['table'].' SELECT * FROM '.$copy['source'].' LIMIT 0', [], []);
-
-            if ($this->columnsOf($copy['table']) !== $this->columnsOf($copy['source'])) {
-                throw new \RuntimeException('Cannot archive into '.$copy['table'].', because its columns no longer match '.$copy['source'].'. Rename or drop it, and the next run makes a new one.');
-            }
+            $this->createArchiveTable($copy['table'], $copy['source']);
         }
 
         return [
             'copy'     => 'INSERT INTO '.$archiveTable.' SELECT '.$table.'.* FROM '.$rows,
             'children' => $children,
         ];
+    }
+
+    /**
+     * Creates the archive table of a table unless it exists, and rejects one whose columns no longer match.
+     * It is made with CREATE TABLE ... SELECT, so it has the same columns as its source, without the keys of its source, and generated columns become plain ones.
+     * The same statement defines an index on each column whose foreign key on the source points at ip_addresses, so the ip_addresses cleanup checks it quickly.
+     * An archive table that already exists, even one another run created a moment before, keeps its indexes as they are.
+     * Rows are copied by column position, so an archive table whose columns differ from its source in name, order, type, size, nullability,
+     * character set or collation is rejected. Without strict SQL mode a narrower column would cut values with only a warning.
+     *
+     * @param string $archiveTable the archive table, with its prefix
+     * @param string $sourceTable  the table it copies, with its prefix
+     *
+     * @return void
+     */
+    private function createArchiveTable(string $archiveTable, string $sourceTable): void
+    {
+        $indexDefinitions = array_map($this->archiveIndexDefinition(...), $this->addressColumnsOf($sourceTable));
+        $indexClause      = [] === $indexDefinitions ? '' : ' ('.implode(', ', $indexDefinitions).')';
+
+        $this->connection->executeQuery('CREATE TABLE IF NOT EXISTS '.$archiveTable.$indexClause.' SELECT * FROM '.$sourceTable.' LIMIT 0', [], []);
+
+        if ($this->columnsOf($archiveTable) !== $this->columnsOf($sourceTable)) {
+            throw new \RuntimeException('Cannot archive into '.$archiveTable.', because its columns no longer match '.$sourceTable.'. Rename or drop it, and the next run makes a new one.');
+        }
+    }
+
+    /**
+     * Lists the columns of a table whose foreign key points at ip_addresses.
+     *
+     * @param string $table the table, with its prefix
+     *
+     * @return list<string> the column names in sorted order
+     */
+    private function addressColumnsOf(string $table): array
+    {
+        return DatabaseValue::toTextList($this->connection->executeQuery(
+            'SELECT DISTINCT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = :table AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = :addresses ORDER BY k.COLUMN_NAME',
+            ['table' => $table, 'addresses' => $this->dbPrefix.self::IP_ADDRESSES],
+            ['table' => \PDO::PARAM_STR, 'addresses' => \PDO::PARAM_STR]
+        )->fetchFirstColumn());
+    }
+
+    /**
+     * Builds the definition of the index the ip_addresses cleanup needs on an archive table column that can hold an address ID.
+     * The index is named after the column. A name above the 64 characters MySQL allows is cut and ends with a hash of the column,
+     * so two columns with the same long beginning get two index names.
+     *
+     * @param string $column the column that can hold an address ID
+     *
+     * @return string the definition, for a CREATE TABLE or an ALTER TABLE ... ADD
+     */
+    private function archiveIndexDefinition(string $column): string
+    {
+        $indexName = self::IP_INDEX_PREFIX.$column;
+
+        if (mb_strlen($indexName) > self::LONGEST_INDEX_NAME) {
+            $hashSuffix = '_'.hash('crc32b', $column);
+            $indexName  = mb_substr($indexName, 0, self::LONGEST_INDEX_NAME - strlen($hashSuffix)).$hashSuffix;
+        }
+
+        return 'INDEX '.$this->quotedName($indexName).' ('.$this->quotedName($column).')';
+    }
+
+    /**
+     * Quotes a table, column or index name, so a reserved word or a special character in it is valid in a statement.
+     *
+     * @param string $name the name as the database gives it
+     *
+     * @return string the name in backticks
+     */
+    private function quotedName(string $name): string
+    {
+        return '`'.str_replace('`', '``', $name).'`';
+    }
+
+    /**
+     * Builds the statement that adds the index the ip_addresses cleanup needs on an archive table column that can hold an address ID.
+     *
+     * @param string $archiveTable the archive table, with its prefix
+     * @param string $column       the column that can hold an address ID
+     *
+     * @return string the statement
+     */
+    private function archiveIndexStatement(string $archiveTable, string $column): string
+    {
+        return 'ALTER TABLE '.$this->quotedName($archiveTable).' ADD '.$this->archiveIndexDefinition($column).', ALGORITHM=INPLACE, LOCK=NONE';
     }
 
     /**
@@ -2189,13 +2285,13 @@ class EventLogCleanup
      * Deletes the ip_addresses rows that no table uses in this run's slice, or counts them on a dry run.
      * Before the first batch it lowers the session's lock waits, and puts them back when the run ends or fails.
      *
-     * @param bool            $dryRun    true to count only
+     * @param bool            $isDryRun  true to count only
      * @param int             $batchSize the most rows one batch deletes, unused on a dry run
      * @param OutputInterface $output    prints the statements and one line per block when verbose
      *
      * @return int how many rows were deleted, or would be on a dry run
      */
-    private function cleanIpAddresses(bool $dryRun, int $batchSize, OutputInterface $output): int
+    private function cleanIpAddresses(bool $isDryRun, int $batchSize, OutputInterface $output): int
     {
         if ($this->connection->isTransactionActive()) {
             throw new \LogicException('The ip_addresses cleanup cannot run inside an open transaction.');
@@ -2204,39 +2300,39 @@ class EventLogCleanup
         $this->ipDeletedRows = 0;
         $this->ipCheckedId   = 0;
 
-        $table = $this->dbPrefix.self::IP_ADDRESSES;
-        $copy  = $this->archive ? $this->prepareArchive(self::IP_ADDRESSES, $table, $table.' WHERE '.$table.'.id IN (:batchIds)')['copy'] : null;
-        $found = $this->findAddressUsers($table, $output);
+        $table        = $this->dbPrefix.self::IP_ADDRESSES;
+        $copy         = $this->archive ? $this->prepareArchive(self::IP_ADDRESSES, $table, $table.' WHERE '.$table.'.id IN (:batchIds)')['copy'] : null;
+        $addressUsers = $this->findAddressUsers($table, $isDryRun, $output);
 
-        $unused = implode(' AND ', array_map(static function (string $user): string {
+        $unusedCondition = implode(' AND ', array_map(static function (string $user): string {
             [$userTable, $column] = explode('.', $user, 2);
 
             return 'NOT EXISTS (SELECT 1 FROM '.$userTable.' u WHERE u.'.$column.' = a.id)';
-        }, $found['users']));
+        }, $addressUsers['users']));
 
         $max    = $this->connection->executeQuery('SELECT MAX(id) FROM '.$table, [], [])->fetchOne();
         $upper  = null === $max ? 0 : DatabaseValue::toInt($max) - self::IP_KEEP_NEWEST;
         $ranges = $this->ipRanges($upper);
 
         $scan = [
-            'select'     => 'SELECT a.id FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused.' ORDER BY a.id LIMIT ',
-            'count'      => 'SELECT COUNT(*) FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unused,
+            'select'     => 'SELECT a.id FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unusedCondition.' ORDER BY a.id LIMIT ',
+            'count'      => 'SELECT COUNT(*) FROM '.$table.' a WHERE a.id > :lastId AND a.id <= :toId AND '.$unusedCondition,
             'batchSize'  => $batchSize,
             'statements' => [
                 'table'  => $table,
                 'lock'   => 'SELECT id FROM '.$table.' WHERE id IN (:batchIds) ORDER BY id FOR UPDATE SKIP LOCKED',
-                'check'  => 'SELECT a.id FROM '.$table.' a WHERE a.id IN (:batchIds) AND '.$unused.' ORDER BY a.id',
+                'check'  => 'SELECT a.id FROM '.$table.' a WHERE a.id IN (:batchIds) AND '.$unusedCondition.' ORDER BY a.id',
                 'copy'   => $copy,
                 'delete' => 'DELETE LOW_PRIORITY FROM '.$table.' WHERE '.$table.'.id IN (:batchIds)',
             ],
-            'found'      => $found,
+            'found'      => $addressUsers,
         ];
 
-        $this->printIpPlan($upper, $dryRun, $scan, $output);
+        $this->printIpPlan($upper, $isDryRun, $scan, $output);
 
-        [$total, $kept, $reached] = $this->scanIpRanges($ranges, $scan, $dryRun, $output);
+        [$total, $keptRows, $lastReachedId] = $this->scanIpRanges($ranges, $scan, $isDryRun, $output);
 
-        $this->ipMessage = $this->ipRunMessage($upper, $ranges, $reached, $kept, $dryRun);
+        $this->ipMessage = $this->ipRunMessage($upper, $ranges, $lastReachedId, $keptRows, $isDryRun);
 
         return $total;
     }
@@ -2477,21 +2573,22 @@ class EventLogCleanup
     }
 
     /**
-     * Finds every table column that can hold an ip_addresses ID, and adds an index to each archive table column that has none.
+     * Finds every table column that can hold an ip_addresses ID, and checks that each archive table column has an index.
      * A user is a table with a foreign key to ip_addresses, or a housekeeping_archive_ table, whose rows come only from tables with such a key.
      * Any other table with the same column stops the run, because a row added there takes no lock on its address and so does not wait for the delete.
      *
-     * @param string          $table  the ip_addresses table with its prefix
-     * @param OutputInterface $output prints the users and each added index when verbose
+     * @param string          $table    the ip_addresses table with its prefix
+     * @param bool            $isDryRun true when the run only counts
+     * @param OutputInterface $output   prints the users when verbose, and the missing archive indexes on a dry run
      *
      * @return AddressUsers the keys and the users as table.column in sorted order, and the key column names
      */
-    private function findAddressUsers(string $table, OutputInterface $output): array
+    private function findAddressUsers(string $table, bool $isDryRun, OutputInterface $output): array
     {
-        $found    = $this->readAddressKeys($table);
-        $users    = $this->listAddressColumns($found['columns']);
-        $keyUsers = array_flip($found['keys']);
-        $archives = [];
+        $addressKeys = $this->readAddressKeys($table);
+        $users       = $this->listAddressColumns($addressKeys['columns']);
+        $keyUsers    = array_flip($addressKeys['keys']);
+        $archives    = [];
 
         foreach ($users as $user) {
             foreach (explode('.', $user, 2) as $name) {
@@ -2512,43 +2609,74 @@ class EventLogCleanup
         }
 
         if ([] !== $archives) {
-            $this->indexArchiveUsers($archives, $found['columns'], $output);
+            $this->checkArchiveIndexes($table, $archives, $addressKeys['columns'], $isDryRun, $output);
         }
 
         if ($output->isVerbose()) {
             $output->writeln('Tables that can hold an ip_addresses ID: '.implode(', ', $users));
         }
 
-        return ['keys' => $found['keys'], 'columns' => $found['columns'], 'users' => $users];
+        return ['keys' => $addressKeys['keys'], 'columns' => $addressKeys['columns'], 'users' => $users];
     }
 
     /**
-     * Adds an index to each of these archive table columns that has none.
+     * Stops a real run when one of these archive table columns has no index, because each address check would then read that whole table.
+     * A dry run prints the same finding as a warning and goes on counting. Neither adds an index: both give the statements to run once.
      *
+     * @param string                 $table    the ip_addresses table with its prefix
      * @param non-empty-list<string> $archives the archive tables and columns as table.column
      * @param list<string>           $columns  the column names that point at ip_addresses
-     * @param OutputInterface        $output   prints each added index when verbose
+     * @param bool                   $isDryRun true when the run only counts
+     * @param OutputInterface        $output   prints the warning and the statements on a dry run
      *
      * @return void
      */
-    private function indexArchiveUsers(array $archives, array $columns, OutputInterface $output): void
+    private function checkArchiveIndexes(string $table, array $archives, array $columns, bool $isDryRun, OutputInterface $output): void
     {
-        $indexed = [];
-        $indexes = $this->connection->executeQuery(
-            'SELECT DISTINCT TABLE_NAME AS table_name, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND SEQ_IN_INDEX = 1 AND COLUMN_NAME IN (:columns)',
-            ['columns' => $columns],
-            ['columns' => ArrayParameterType::STRING]
-        )->fetchAllAssociative();
+        $unindexedColumns = $this->unindexedArchiveColumns($archives, $columns);
 
-        foreach ($indexes as $index) {
-            $indexed[DatabaseValue::toText($index['table_name']).'.'.DatabaseValue::toText($index['column_name'])] = true;
+        if ([] === $unindexedColumns) {
+            return;
         }
 
-        $missing = array_values(array_filter($archives, static fn (string $archive): bool => !isset($indexed[$archive])));
+        $statements = array_map(function (string $user): string {
+            [$userTable, $column] = explode('.', $user);
 
-        if ([] !== $missing) {
-            $this->addArchiveIndexes($missing, $output);
+            return $this->archiveIndexStatement($userTable, $column);
+        }, $unindexedColumns);
+        $missingIndexReason = 'the address column of these archive tables has no index: '.implode(', ', $unindexedColumns).'. Without it, each address check reads the whole table';
+
+        if (!$isDryRun) {
+            throw new \RuntimeException('Cannot clean '.$table.', because '.$missingIndexReason.'. Run each statement below once, then run the command again:'."\n".implode("\n", $statements));
         }
+
+        $output->writeln('<comment>Warning: '.$missingIndexReason.', and the real run stops. Run each statement below once before the real run:</comment>');
+
+        foreach ($statements as $statement) {
+            $output->writeln($statement);
+        }
+    }
+
+    /**
+     * Lists the archive table columns among these that no index starts with.
+     *
+     * @param non-empty-list<string> $archives the archive tables and columns as table.column
+     * @param list<string>           $columns  the column names that point at ip_addresses
+     *
+     * @return array<int, string> the columns with no index, as table.column in the order given
+     */
+    private function unindexedArchiveColumns(array $archives, array $columns): array
+    {
+        $indexedColumns = array_map(
+            static fn (array $index): string => DatabaseValue::toText($index['table_name']).'.'.DatabaseValue::toText($index['column_name']),
+            $this->connection->executeQuery(
+                'SELECT DISTINCT TABLE_NAME AS table_name, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND SEQ_IN_INDEX = 1 AND COLUMN_NAME IN (:columns)',
+                ['columns' => $columns],
+                ['columns' => ArrayParameterType::STRING]
+            )->fetchAllAssociative()
+        );
+
+        return array_diff($archives, $indexedColumns);
     }
 
     /**
@@ -2624,43 +2752,6 @@ class EventLogCleanup
         sort($list, SORT_STRING);
 
         return $list;
-    }
-
-    /**
-     * Adds an index on the address column of each of these archive tables, waiting at most IP_LOCK_WAIT_TIMEOUT seconds for each table.
-     *
-     * @param non-empty-list<string> $users  the archive tables and columns as table.column
-     * @param OutputInterface        $output prints each statement when verbose
-     *
-     * @return void
-     */
-    private function addArchiveIndexes(array $users, OutputInterface $output): void
-    {
-        $savedTimeout = DatabaseValue::toInt($this->connection->executeQuery('SELECT @@SESSION.lock_wait_timeout', [], [])->fetchOne());
-        $statements   = ['SET SESSION lock_wait_timeout = '.self::IP_LOCK_WAIT_TIMEOUT];
-
-        foreach ($users as $user) {
-            [$userTable, $column] = explode('.', $user, 2);
-            $statements[]         = 'ALTER TABLE '.$userTable.' ADD INDEX '.self::IP_INDEX_PREFIX.$column.' ('.$column.'), ALGORITHM=INPLACE, LOCK=NONE';
-        }
-
-        $restore = 'SET SESSION lock_wait_timeout = '.$savedTimeout;
-
-        try {
-            foreach ($statements as $sql) {
-                if ($output->isVerbose()) {
-                    $output->writeln($sql);
-                }
-
-                $this->connection->executeStatement($sql);
-            }
-        } finally {
-            if ($output->isVerbose()) {
-                $output->writeln($restore);
-            }
-
-            $this->connection->executeStatement($restore);
-        }
     }
 
     /**
@@ -2817,6 +2908,7 @@ class EventLogCleanup
 
     /**
      * Optimizes the given tables in one statement, and logs a failure before it throws it on.
+     * A table without this installation's prefix is left out, because it belongs to another application in the same database.
      *
      * @param list<string>    $tables the table names as in the database, with their prefix
      * @param OutputInterface $output prints the statement when verbose
@@ -2825,11 +2917,13 @@ class EventLogCleanup
      */
     public function optimizeTables(array $tables, OutputInterface $output): string
     {
-        if ([] === $tables) {
+        $ownTables = array_filter($tables, fn (string $table): bool => str_starts_with($table, $this->dbPrefix));
+
+        if ([] === $ownTables) {
             return 'The run changed no table, so none was optimized.';
         }
 
-        $sql = 'OPTIMIZE TABLE `'.implode('`, `', $tables).'`';
+        $sql = 'OPTIMIZE TABLE `'.implode('`, `', $ownTables).'`';
 
         if ($output->isVerbose()) {
             $output->writeln($sql);
@@ -2843,7 +2937,7 @@ class EventLogCleanup
             throw $throwable;
         }
 
-        return 'Optimized the '.(1 === count($tables) ? 'table' : count($tables).' tables').' the run changed: '.implode(', ', $tables).'.';
+        return 'Optimized the '.(1 === count($ownTables) ? 'table' : count($ownTables).' tables').' the run changed: '.implode(', ', $ownTables).'.';
     }
 
     /**

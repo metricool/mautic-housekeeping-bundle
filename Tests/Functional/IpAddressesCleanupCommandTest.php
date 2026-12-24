@@ -87,7 +87,7 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
     }
 
     /**
-     * Keeps an address that only an archived page hit uses, indexes the archive table, and lets the hit be put back.
+     * Keeps an address that only an archived page hit uses, through the index the archive run adds to the archive table it creates, and lets the hit be put back.
      *
      * @return void
      */
@@ -110,6 +110,7 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             ]);
 
             $this->assertStringContainsString('1 page_hits rows have been deleted.', $archiveRun->getDisplay());
+            $this->assertSame(1, $this->archiveIndexCount('page_hits'));
 
             $this->keepNewestPast();
 
@@ -122,17 +123,138 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
             $this->assertTrue($this->addressExists($hitIp));
             $this->assertFalse($this->addressExists((int) $unused->getId()));
 
-            $connection   = $this->em->getConnection();
-            $archiveTable = MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'page_hits';
-
-            $this->assertSame(1, DatabaseValue::toInt($connection->fetchOne(
-                "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table AND INDEX_NAME = 'housekeeping_ip_id'",
-                ['table' => $archiveTable]
-            )));
-            $this->assertSame(1, (int) $connection->executeStatement(
-                'INSERT INTO '.MAUTIC_TABLE_PREFIX.'page_hits SELECT * FROM '.$archiveTable.' WHERE id = :id',
+            $this->assertSame(1, (int) $this->em->getConnection()->executeStatement(
+                'INSERT INTO '.MAUTIC_TABLE_PREFIX.'page_hits SELECT * FROM '.self::archiveTableOf('page_hits').' WHERE id = :id',
                 ['id' => $hitId]
             ));
+        } finally {
+            $this->dropArchiveTables();
+        }
+    }
+
+    /**
+     * Adds no index to an archive table that exists before the archive run, and adds it once the run creates the table itself.
+     *
+     * @return void
+     */
+    public function testArchiveRunIndexesOnlyAnArchiveTableItCreates(): void
+    {
+        $this->dropArchiveTables();
+
+        try {
+            $contact = $this->fixtureHelper->createContact('ip-new-archive@test.com');
+            $this->createUnindexedArchive('page_hits');
+            $this->fixtureHelper->createPageHit($contact, $this->fixtureHelper->daysAgo(400));
+
+            $runOnExistingTable = $this->testSymfonyCommand('mautic:housekeeping', ['--days-old' => 30, '--page-hits' => true, '--batch-size' => 1, '--archive' => true]);
+
+            $this->assertSame(0, $runOnExistingTable->getStatusCode());
+            $this->assertStringContainsString('1 page_hits rows have been deleted.', $runOnExistingTable->getDisplay());
+            $this->assertSame(0, $this->archiveIndexCount('page_hits'));
+
+            $this->dropArchiveTables();
+            $this->fixtureHelper->createPageHit($contact, $this->fixtureHelper->daysAgo(400));
+
+            $runCreatingTable = $this->testSymfonyCommand('mautic:housekeeping', ['--days-old' => 30, '--page-hits' => true, '--batch-size' => 1, '--archive' => true]);
+
+            $this->assertSame(0, $runCreatingTable->getStatusCode());
+            $this->assertStringContainsString('1 page_hits rows have been deleted.', $runCreatingTable->getDisplay());
+            $this->assertSame(1, $this->archiveIndexCount('page_hits'));
+        } finally {
+            $this->dropArchiveTables();
+        }
+    }
+
+    /**
+     * Archives a plugin table whose address columns are named with a dash and a reserved word, and indexes both in the archive table it creates.
+     *
+     * @return void
+     */
+    public function testArchiveRunIndexesAddressColumnsWhoseNamesNeedQuotes(): void
+    {
+        $connection   = $this->em->getConnection();
+        $hitNoteTable = MAUTIC_TABLE_PREFIX.'housekeeping_test_hit_notes';
+        $archiveTable = self::archiveTableOf('housekeeping_test_hit_notes');
+
+        $this->dropArchiveTables();
+        $connection->executeStatement('DROP TABLE IF EXISTS '.$hitNoteTable.', '.$archiveTable);
+        $connection->executeStatement('CREATE TABLE '.$hitNoteTable.' ENGINE=InnoDB SELECT id AS hit_id, ip_id AS `visitor-ip`, ip_id AS `key` FROM '.MAUTIC_TABLE_PREFIX.'page_hits LIMIT 0');
+        $connection->executeStatement('ALTER TABLE '.$hitNoteTable.' ADD FOREIGN KEY (hit_id) REFERENCES '.MAUTIC_TABLE_PREFIX.'page_hits (id) ON DELETE CASCADE, ADD FOREIGN KEY (`visitor-ip`) REFERENCES '.MAUTIC_TABLE_PREFIX.'ip_addresses (id), ADD FOREIGN KEY (`key`) REFERENCES '.MAUTIC_TABLE_PREFIX.'ip_addresses (id)');
+
+        try {
+            $hit = $this->fixtureHelper->createPageHit($this->fixtureHelper->createContact('ip-quoted@test.com'), $this->fixtureHelper->daysAgo(400));
+            $connection->executeStatement('INSERT INTO '.$hitNoteTable.' SELECT id, ip_id, ip_id FROM '.MAUTIC_TABLE_PREFIX.'page_hits WHERE id = :id', ['id' => $hit->getId()]);
+
+            $commandTester = $this->testSymfonyCommand('mautic:housekeeping', ['--days-old' => 30, '--page-hits' => true, '--batch-size' => 1, '--archive' => true]);
+
+            $this->assertSame(0, $commandTester->getStatusCode());
+            $this->assertStringContainsString('1 page_hits rows have been deleted.', $commandTester->getDisplay());
+            $this->assertSame(1, DatabaseValue::toInt($connection->fetchOne('SELECT COUNT(*) FROM '.$archiveTable)));
+            $this->assertSame(['housekeeping_key', 'housekeeping_visitor-ip'], $connection->fetchFirstColumn(
+                'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table ORDER BY INDEX_NAME',
+                ['table' => $archiveTable]
+            ));
+        } finally {
+            $connection->executeStatement('DROP TABLE IF EXISTS '.$hitNoteTable.', '.$archiveTable);
+            $this->dropArchiveTables();
+        }
+    }
+
+    /**
+     * Prints, on a dry run, the archive table with no index on its address column and the statement that adds it, adds no index, and deletes nothing.
+     *
+     * @return void
+     */
+    public function testDryRunReportsAnArchiveTableWithNoIndexAndAddsNone(): void
+    {
+        $this->dropArchiveTables();
+
+        try {
+            $this->createUnindexedArchive('page_hits');
+            $unused = $this->fixtureHelper->createIpAddress('192.0.2.26');
+            $this->keepNewestPast();
+
+            $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+                '--ip-addresses' => true,
+                '--dry-run'      => true,
+                '--batch-size'   => 10,
+            ]);
+
+            $this->assertSame(0, $commandTester->getStatusCode());
+            $this->assertStringContainsString('Warning: the address column of these archive tables has no index: '.self::archiveTableOf('page_hits').'.ip_id.', $commandTester->getDisplay());
+            $this->assertStringContainsString(self::archiveIndexStatementOf('page_hits'), $commandTester->getDisplay());
+            $this->assertStringContainsString('1 ip_addresses rows would have been deleted. This is a dry run.', $commandTester->getDisplay());
+            $this->assertSame(0, $this->archiveIndexCount('page_hits'));
+            $this->assertTrue($this->addressExists((int) $unused->getId()));
+        } finally {
+            $this->dropArchiveTables();
+        }
+    }
+
+    /**
+     * Stops a real run before it deletes any address when an archive table has no index on its address column, names the statement that adds it, and adds no index.
+     *
+     * @return void
+     */
+    public function testRealRunStopsOnAnArchiveTableWithNoIndex(): void
+    {
+        $this->dropArchiveTables();
+
+        try {
+            $this->createUnindexedArchive('page_hits');
+            $unused = $this->fixtureHelper->createIpAddress('192.0.2.27');
+            $this->keepNewestPast();
+
+            $commandTester = $this->testSymfonyCommand('mautic:housekeeping', [
+                '--ip-addresses' => true,
+                '--batch-size'   => 10,
+            ]);
+
+            $this->assertSame(1, $commandTester->getStatusCode());
+            $this->assertStringContainsString('Cannot clean '.MAUTIC_TABLE_PREFIX.'ip_addresses, because the address column of these archive tables has no index: '.self::archiveTableOf('page_hits').'.ip_id.', $commandTester->getDisplay());
+            $this->assertStringContainsString(self::archiveIndexStatementOf('page_hits'), $commandTester->getDisplay());
+            $this->assertSame(0, $this->archiveIndexCount('page_hits'));
+            $this->assertTrue($this->addressExists((int) $unused->getId()));
         } finally {
             $this->dropArchiveTables();
         }
@@ -438,6 +560,57 @@ final class IpAddressesCleanupCommandTest extends MauticMysqlTestCase
     private function archivedAddressIds(): array
     {
         return DatabaseValue::toIntList($this->em->getConnection()->fetchFirstColumn('SELECT id FROM '.MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.'ip_addresses ORDER BY id'));
+    }
+
+    /**
+     * Creates the archive table of a Mautic table with the same columns and no index, as an older version of the plugin could leave it.
+     *
+     * @param string $table the Mautic table, without the prefix
+     *
+     * @return void
+     */
+    private function createUnindexedArchive(string $table): void
+    {
+        $this->em->getConnection()->executeStatement('CREATE TABLE '.self::archiveTableOf($table).' SELECT * FROM '.MAUTIC_TABLE_PREFIX.$table.' LIMIT 0');
+    }
+
+    /**
+     * Counts the indexes named housekeeping_ip_id on the archive table of a Mautic table, one row per column of the index.
+     *
+     * @param string $table the Mautic table, without the prefix
+     *
+     * @return int 1 when the archive table has the index, otherwise 0
+     */
+    private function archiveIndexCount(string $table): int
+    {
+        return DatabaseValue::toInt($this->em->getConnection()->fetchOne(
+            "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table AND INDEX_NAME = 'housekeeping_ip_id'",
+            ['table' => self::archiveTableOf($table)]
+        ));
+    }
+
+    /**
+     * Returns the name of the archive table of a Mautic table.
+     *
+     * @param string $table the Mautic table, without the prefix
+     *
+     * @return string the archive table, with the prefix
+     */
+    private static function archiveTableOf(string $table): string
+    {
+        return MAUTIC_TABLE_PREFIX.EventLogCleanup::ARCHIVE_PREFIX.$table;
+    }
+
+    /**
+     * Returns the statement the command gives to add the index on the address column of the archive table of a Mautic table.
+     *
+     * @param string $table the Mautic table, without the prefix
+     *
+     * @return string the statement
+     */
+    private static function archiveIndexStatementOf(string $table): string
+    {
+        return 'ALTER TABLE `'.self::archiveTableOf($table).'` ADD INDEX `housekeeping_ip_id` (`ip_id`), ALGORITHM=INPLACE, LOCK=NONE';
     }
 
     /**

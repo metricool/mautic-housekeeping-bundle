@@ -54,3 +54,21 @@ Feature: Email stats
     And "stats@example.com" was sent "Old offer" 10 days ago
     When I run "mautic:housekeeping --email-stats"
     Then "Old offer" has 1 email stat
+
+  Scenario Outline: The run warns that a closed email must not be sent again
+    When I run "mautic:housekeeping <options>"
+    Then the command ends with exit code 0
+    And the output says "Warning: --email-stats deletes the send records of closed emails."
+    And the output says "so do not send such an email again."
+    And the output says "Mautic rejects publishing it again."
+    And the output says "A clone has no send records either, so it goes to everyone in its segments."
+
+    Examples:
+      | options                  |
+      | --email-stats            |
+      | --email-stats --dry-run  |
+
+  Scenario: The tokens cleanup keeps the send records, so it gives no warning
+    When I run "mautic:housekeeping --email-stats-tokens"
+    Then the command ends with exit code 0
+    And the output does not say "Warning"

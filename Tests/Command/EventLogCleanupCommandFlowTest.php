@@ -20,6 +20,8 @@ final class EventLogCleanupCommandFlowTest extends TestCase
 
     private const OPTIMIZE_ALONE = '--optimize-tables needs a cleanup option, because it optimizes only the tables that the cleanup changes.';
 
+    private const EMAIL_STATS_WARNING = 'Warning: --email-stats deletes the send records of closed emails. Mautic sends a segment email to every contact in its segments who has no send record, so do not send such an email again. While this plugin is enabled, Mautic rejects publishing it again. A clone has no send records either, so it goes to everyone in its segments. Choose its segments before you publish it.';
+
     /**
      * @var list<string>
      */
@@ -241,7 +243,7 @@ final class EventLogCleanupCommandFlowTest extends TestCase
 
         $this->assertSame(0, $tester->execute(['--exclude-emails' => '5,9', '--exclude-segment-emails' => null, '--email-stats' => true]));
         $this->assertSame(
-            "Segment filters name 2 emails, which the run excludes too: 3, 9.\nWarning: segments 4 filter on email activity without naming an email, such as a date or a count, so deleting old rows can still change who is in them.\ndone",
+            "Segment filters name 2 emails, which the run excludes too: 3, 9.\nWarning: segments 4 filter on email activity without naming an email, such as a date or a count, so deleting old rows can still change who is in them.\n".self::EMAIL_STATS_WARNING."\ndone",
             trim($tester->getDisplay())
         );
     }

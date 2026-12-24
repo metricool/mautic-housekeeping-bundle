@@ -24,6 +24,10 @@ class EventLogCleanupCommand extends Command
 
     private const OPTIMIZE_ALONE_ERROR = '--optimize-tables needs a cleanup option, because it optimizes only the tables that the cleanup changes.';
 
+    private const DATABASE_ERROR = '<error>Deletion of Log Rows failed because of database error: %s</error>';
+
+    private const EMAIL_STATS_WARNING = 'Warning: --email-stats deletes the send records of closed emails. Mautic sends a segment email to every contact in its segments who has no send record, so do not send such an email again. While this plugin is enabled, Mautic rejects publishing it again. A clone has no send records either, so it goes to everyone in its segments. Choose its segments before you publish it.';
+
     /**
      * Sets up the command on the cleanup it runs.
      *
@@ -59,7 +63,7 @@ class EventLogCleanupCommand extends Command
                     new InputOption('lead', 'l', InputOption::VALUE_NONE, 'Purge only Lead Event Log Records'),
                     new InputOption('lead-object', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of lead_event_log objects to purge (e.g., segment,import). All other objects are kept. Implies --lead.'),
                     new InputOption('page-hits', 'p', InputOption::VALUE_NONE, 'Purge only Hit (page_hit) Records'),
-                    new InputOption('email-stats', 'm', InputOption::VALUE_NONE, 'Purge only Email Stats Records where the referenced email entry is currently not published and purge Email Stats Devices. Important: If referenced email is ever switched back to published, the contacts will get the email again. Add --unlink-segments to stop that.'),
+                    new InputOption('email-stats', 'm', InputOption::VALUE_NONE, 'Purge only Email Stats Records where the referenced email entry is currently not published and purge Email Stats Devices. Important: Do not send such an email again, because the contacts would get it again. While this plugin is enabled, Mautic rejects publishing it again. Add --unlink-segments to remove its segments too.'),
                     new InputOption('email-stats-tokens', 't', InputOption::VALUE_NONE, 'Set only tokens fields in Email Stats Records to NULL. Important: This option can not be combined with any "-c", "-l" or "-m" flag in one command.'),
                     new InputOption('cmp-id', 'i', InputOption::VALUE_OPTIONAL, 'Delete only campaign_lead_eventLog for a specific CampaignID. Implies --campaign-lead.', 'none'),
                     new InputOption('exclude-emails', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of email IDs to exclude from deletion (e.g., 1,44,61). Works with --email-stats, --email-stats-tokens and --page-hits.'),
@@ -68,7 +72,7 @@ class EventLogCleanupCommand extends Command
                     new InputOption('ip-addresses', null, InputOption::VALUE_NONE, 'Delete the ip_addresses rows that no table uses. A row counts as used when a table with a foreign key to ip_addresses or a '.EventLogCleanup::ARCHIVE_PREFIX.'<table> table points at it. Any other table with the same column stops the run. The newest '.EventLogCleanup::IP_KEEP_NEWEST.' IDs are never touched. Needs --batch-size. --days-old has no effect on it.'),
                     new InputOption('anonymous-contacts', null, InputOption::VALUE_NONE, 'Delete the contacts that were never identified and never active, added more than --days-old days ago, with every unique identifier field empty, email included, and no row in a table whose foreign key to leads does not cascade, such as a page hit, a send or a form submission. The rows that a cascade removes with them go too, and --archive keeps a copy of those and of the contacts. Each batch runs at READ COMMITTED. Needs --batch-size.'),
                     new InputOption('ip-slice', null, InputOption::VALUE_REQUIRED, 'With --ip-addresses, check only slice N of M, for example 5/31. The IDs are cut into blocks of '.EventLogCleanup::IP_SLICE_BLOCK.', and slice N takes block N and every Mth block after it. Off by default, so every ID is checked.'),
-                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. Needs a cleanup option. Has no effect on a dry run.'),
+                    new InputOption('optimize-tables', 'o', InputOption::VALUE_NONE, 'After the cleanup, optimize the tables it changed, those its foreign key cascades changed included, so their free space goes back to the disk. A table without the Mautic table prefix is left out. Needs a cleanup option. Has no effect on a dry run.'),
                 ]
             )
             ->setHelp(
@@ -114,7 +118,7 @@ class EventLogCleanupCommand extends Command
                 Purge only specific objects from lead_event_log and keep the rest:
                 <info>php %command.full_name% --lead-object=segment</info>
 
-                Purge only email_stats where the referenced email entry is currently not published and email_stats_devices records [Important: If referenced email is ever switched back to published, the contacts will get the email again]:
+                Purge only email_stats where the referenced email entry is currently not published and email_stats_devices records [Important: Do not send such an email again, because the contacts would get it again. While this plugin is enabled, Mautic rejects publishing it again]:
                 <info>php %command.full_name% --email-stats</info>
 
                 Purge email_stats and remove the segments of the emails that lose them, so they cannot be sent again to the same contacts:
@@ -139,12 +143,12 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
-     * Reads the options, then runs the cleanup and the optimization they ask for.
+     * Reads the options, then runs the cleanup and the optimization they ask for. While the plugin is disabled, only the options are read.
      *
      * @param InputInterface  $input  the command input
      * @param OutputInterface $output prints the errors, the warnings and the results
      *
-     * @return int Command::SUCCESS, or Command::FAILURE when an option is wrong or a step fails
+     * @return int Command::SUCCESS, also while the plugin is disabled, or Command::FAILURE when an option is wrong or a step fails
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
@@ -154,6 +158,12 @@ class EventLogCleanupCommand extends Command
             return Command::FAILURE;
         }
 
+        $disabledExitCode = $this->exitCodeWhenDisabled($output);
+
+        if (null !== $disabledExitCode) {
+            return $disabledExitCode;
+        }
+
         $excludeEmails = $this->addSegmentEmails($options, $output);
 
         if (false === $excludeEmails) {
@@ -161,12 +171,38 @@ class EventLogCleanupCommand extends Command
         }
 
         $this->configureCleanup($options);
+        $this->warnAboutEmailStats($options, $output);
 
         if (!$this->runCleanup($options, $excludeEmails, $output)) {
             return Command::FAILURE;
         }
 
         return $this->runOptimize($options, $output) ? Command::SUCCESS : Command::FAILURE;
+    }
+
+    /**
+     * Returns the exit code that ends the run before its first step while the plugin is disabled, and prints that it is not enabled.
+     * Prints the error instead when the plugin's state cannot be read.
+     *
+     * @param OutputInterface $output prints the message or the error
+     *
+     * @return int|null Command::SUCCESS while the plugin is disabled, Command::FAILURE when its state cannot be read, or null when the run can go on
+     */
+    private function exitCodeWhenDisabled(OutputInterface $output): ?int
+    {
+        try {
+            if (!$this->eventLogCleanup->isDisabled()) {
+                return null;
+            }
+        } catch (\Throwable $e) {
+            $output->writeln(sprintf(self::DATABASE_ERROR, $e->getMessage()));
+
+            return Command::FAILURE;
+        }
+
+        $output->writeln('<info>'.EventLogCleanup::DISABLED_MESSAGE.'</info>');
+
+        return Command::SUCCESS;
     }
 
     /**
@@ -225,7 +261,7 @@ class EventLogCleanupCommand extends Command
 
         $operations = $this->operationsOf($input, $campaignId, $leadObjects, $anonymousContacts, $ipAddresses);
 
-        if (!$this->checkCleanupChosen($operations, $optimizeTables, $output) || !$this->checkTokensCombination($operations, $output)) {
+        if (!$this->checkCleanupChosen($operations, $optimizeTables, $output) || !$this->checkTokensCombination($operations, $output) || !$this->checkSegmentEmailsCleanup($segmentEmailFields, $operations, $output)) {
             return null;
         }
 
@@ -450,25 +486,37 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
+     * Checks that --exclude-segment-emails comes with a cleanup that can keep the rows of an email, and prints the error when it does not.
+     *
+     * @param list<string>|null             $segmentEmailFields the filter fields of --exclude-segment-emails, or null when it is not given
+     * @param non-empty-array<string, bool> $operations         each operation, with true when it runs
+     * @param OutputInterface               $output             prints the error
+     *
+     * @return bool true when the option is not given or fits the operations
+     */
+    private function checkSegmentEmailsCleanup(?array $segmentEmailFields, array $operations, OutputInterface $output): bool
+    {
+        if (null === $segmentEmailFields || $operations[EventLogCleanup::EMAIL_STATS] || $operations[EventLogCleanup::EMAIL_STATS_TOKENS] || $operations[EventLogCleanup::PAGE_HITS]) {
+            return true;
+        }
+
+        $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
+
+        return false;
+    }
+
+    /**
      * Adds the emails the segment filters name to the excluded emails, after the given ones and each once, and reports them.
      *
      * @param CleanupOptions  $options the options of the run
      * @param OutputInterface $output  prints the error, or the emails found and the segments no email can keep
      *
-     * @return list<int>|false|null the excluded emails, null for none, false when the segment emails cannot be excluded
+     * @return list<int>|false|null the excluded emails, null for none, false when the segment filters cannot be read
      */
     private function addSegmentEmails(CleanupOptions $options, OutputInterface $output): array|false|null
     {
         if (null === $options->segmentEmailFields) {
             return $options->excludeEmails;
-        }
-
-        $operations = $options->operations;
-
-        if (!$operations[EventLogCleanup::EMAIL_STATS] && !$operations[EventLogCleanup::EMAIL_STATS_TOKENS] && !$operations[EventLogCleanup::PAGE_HITS]) {
-            $output->writeln('<error>--exclude-segment-emails needs --email-stats, --email-stats-tokens or --page-hits.</error>');
-
-            return false;
         }
 
         try {
@@ -526,6 +574,21 @@ class EventLogCleanupCommand extends Command
     }
 
     /**
+     * Warns, when the run selects --email-stats, that an email whose send records the run deletes must not be sent again.
+     *
+     * @param CleanupOptions  $options the options of the run
+     * @param OutputInterface $output  prints the warning
+     *
+     * @return void
+     */
+    private function warnAboutEmailStats(CleanupOptions $options, OutputInterface $output): void
+    {
+        if ($options->operations[EventLogCleanup::EMAIL_STATS]) {
+            $output->writeln('<comment>'.self::EMAIL_STATS_WARNING.'</comment>');
+        }
+    }
+
+    /**
      * Runs the cleanup and prints its message or its error.
      *
      * @param CleanupOptions  $options       the options of the run
@@ -549,7 +612,7 @@ class EventLogCleanupCommand extends Command
                 $options->archive
             );
         } catch (\Throwable $e) {
-            $output->writeln(sprintf('<error>Deletion of Log Rows failed because of database error: %s</error>', $e->getMessage()));
+            $output->writeln(sprintf(self::DATABASE_ERROR, $e->getMessage()));
 
             return false;
         }
