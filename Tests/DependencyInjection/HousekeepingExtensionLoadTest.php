@@ -14,10 +14,13 @@ use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Alias;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Loader\Configurator\ExpressionConfigurator;
 use Symfony\Component\DependencyInjection\Reference;
 
 final class HousekeepingExtensionLoadTest extends TestCase
 {
+    private const TABLE_PREFIX_EXPRESSION = "constant('MAUTIC_TABLE_PREFIX')";
+
     /**
      * Registers the cleanup as a public service with its connection, table prefix, plugin config and logger, and without autowiring.
      *
@@ -30,7 +33,7 @@ final class HousekeepingExtensionLoadTest extends TestCase
         $this->assertFalse($cleanupDefinition->isAutowired());
         $this->assertTrue($cleanupDefinition->isPublic());
         $this->assertEquals(
-            [new Reference('doctrine.dbal.default_connection'), '%mautic.db_table_prefix%', new Reference(Config::class), new Reference('monolog.logger.mautic')],
+            [new Reference('doctrine.dbal.default_connection'), new ExpressionConfigurator(self::TABLE_PREFIX_EXPRESSION), new Reference(Config::class), new Reference('monolog.logger.mautic')],
             $cleanupDefinition->getArguments()
         );
     }
@@ -64,7 +67,7 @@ final class HousekeepingExtensionLoadTest extends TestCase
     }
 
     /**
-     * Gives the table prefix only to constructors that accept null, the value Mautic's installer writes when the tables have no prefix.
+     * Gives the prefix of Mautic's own queries, set in config/local.php or in the environment, only to constructors that accept null, the value Mautic's installer writes when the tables have no prefix.
      *
      * @return void
      */
@@ -74,7 +77,7 @@ final class HousekeepingExtensionLoadTest extends TestCase
 
         foreach ($this->loadedContainer()->getDefinitions() as $id => $definition) {
             foreach ($definition->getArguments() as $key => $argument) {
-                if ('%mautic.db_table_prefix%' === $argument) {
+                if ($argument instanceof ExpressionConfigurator && self::TABLE_PREFIX_EXPRESSION === (string) $argument) {
                     $parameter           = new \ReflectionParameter([$id, '__construct'], is_int($key) ? $key : ltrim($key, '$'));
                     $isNullAccepted[$id] = $parameter->allowsNull();
                 }

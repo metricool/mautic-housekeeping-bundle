@@ -11,6 +11,7 @@ use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use MauticPlugin\HousekeepingBundle\Service\EventLogCleanup;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 
+use function Symfony\Component\DependencyInjection\Loader\Configurator\expr;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 return static function (ContainerConfigurator $configurator): void {
@@ -24,6 +25,7 @@ return static function (ContainerConfigurator $configurator): void {
         'Service/EventLogCleanup.php',
         'Service/DatabaseValue.php',
     ];
+    $tablePrefix = expr("constant('MAUTIC_TABLE_PREFIX')");
 
     $services->load('MauticPlugin\\HousekeepingBundle\\', '../')
         ->exclude('../{'.implode(',', array_merge(MauticCoreExtension::DEFAULT_EXCLUDES, $excludes)).'}');
@@ -37,7 +39,7 @@ return static function (ContainerConfigurator $configurator): void {
     $services->alias('mautic.integration.housekeeping', HousekeepingIntegration::class);
 
     $services->get(EmailReopenGuard::class)
-        ->arg('$tablePrefix', '%mautic.db_table_prefix%');
+        ->arg('$tablePrefix', $tablePrefix);
     $services->get(EmailReopenFlushListener::class)
         ->tag('doctrine.event_listener', ['event' => 'onFlush', 'lazy' => true])
         ->tag('doctrine.event_listener', ['event' => 'preUpdate', 'lazy' => true])
@@ -47,7 +49,7 @@ return static function (ContainerConfigurator $configurator): void {
         ->autowire(false)
         ->args([
             service('doctrine.dbal.default_connection'),
-            '%mautic.db_table_prefix%',
+            $tablePrefix,
             service(Config::class),
             service('monolog.logger.mautic'),
         ]);
