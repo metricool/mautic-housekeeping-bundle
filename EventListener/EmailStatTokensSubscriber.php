@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MauticPlugin\HousekeepingBundle\EventListener;
 
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
+use Mautic\EmailBundle\EmailEvents;
 use Mautic\EmailBundle\Event\EmailStatEvent;
 use MauticPlugin\HousekeepingBundle\Integration\Config;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
@@ -29,13 +30,12 @@ class EmailStatTokensSubscriber implements EventSubscriberInterface
 
     /**
      * Listens to the save of email stats.
-     * Uses the event name instead of EmailEvents::ON_EMAIL_STAT_PRE_SAVE, which does not exist on Mautic 5.0.
      *
      * @return array<string, string> the event and the method that handles it
      */
     public static function getSubscribedEvents(): array
     {
-        return ['mautic.email.on_email_stat_pre_save' => 'onEmailStatPreSave'];
+        return [EmailEvents::ON_EMAIL_STAT_PRE_SAVE => 'onEmailStatPreSave'];
     }
 
     /**

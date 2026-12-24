@@ -7,8 +7,6 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\EmailBundle\Entity\Email;
 use MauticPlugin\HousekeepingBundle\Entity\CleanedEmail;
-use MauticPlugin\HousekeepingBundle\EventListener\EmailReopenSubscriber;
-use MauticPlugin\HousekeepingBundle\Form\Extension\ScheduleSendReopenFormExtension;
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use MauticPlugin\HousekeepingBundle\Tests\Fixtures\FixtureHelper;
@@ -165,10 +163,6 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
      */
     public function testApiV2RejectsPublishingARecordedEmail(): void
     {
-        if (null === self::getContainer()->get('router')->getRouteCollection()->get('_api_/emails/{id}{._format}_patch')) {
-            $this->markTestSkipped('This Mautic version has no API v2 for emails.');
-        }
-
         $this->fixtureHelper->enablePlugin();
         $email = $this->closedSegmentEmail('Api v2', 1, 1);
         $this->recordCleanedEmail($email);
@@ -253,7 +247,7 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
     }
 
     /**
-     * Keeps a recorded segment email unpublished when the publish toggle of the list is clicked. Mautic 7 answers 422 with the message as an error notice.
+     * Keeps a recorded segment email unpublished when the publish toggle of the list is clicked. Mautic answers 422 with the message as an error notice.
      *
      * @return void
      */
@@ -266,21 +260,17 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
 
         $this->client->request(Request::METHOD_POST, '/s/ajax', ['action' => 'togglePublishStatus', 'model' => 'email', 'id' => $email->getId()]);
 
-        if (class_exists(EmailReopenSubscriber::REJECTION_CLASS)) {
-            $this->assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
+        $this->assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
         $this->assertFalse($this->reloaded($email)->getIsPublished());
     }
 
     /**
-     * Shows the message in the Schedule send window of Mautic 7 and leaves the email unpublished, when it schedules a recorded segment email.
+     * Shows the message in the Schedule send window and leaves the email unpublished, when it schedules a recorded segment email.
      *
      * @return void
      */
     public function testScheduleSendRejectsSchedulingARecordedEmail(): void
     {
-        $this->skipWithoutScheduleSend();
         $this->fixtureHelper->enablePlugin();
         $email = $this->closedSegmentEmail('Schedule', 1, 1);
         $this->recordCleanedEmail($email);
@@ -298,13 +288,12 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
     }
 
     /**
-     * Shows the message in the Schedule send window of Mautic 7 when cancelling the schedule would clear the past end of a published email that lost rows, and keeps the end.
+     * Shows the message in the Schedule send window when cancelling the schedule would clear the past end of a published email that lost rows, and keeps the end.
      *
      * @return void
      */
     public function testScheduleSendRejectsCancellingThePastEndOfAnEmailThatLostRows(): void
     {
-        $this->skipWithoutScheduleSend();
         $this->fixtureHelper->enablePlugin();
         $end   = new \DateTime('-3 days');
         $email = $this->closedSegmentEmail('Cancel', 2, 1, true, $end);
@@ -421,7 +410,7 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
     }
 
     /**
-     * Reads an email's stored end from its column, because Mautic 7's getter hides the end of a segment email without "continue sending".
+     * Reads an email's stored end from its column, because Mautic's getter hides the end of a segment email without "continue sending".
      *
      * @param Email $email the email
      *
@@ -452,17 +441,5 @@ final class EmailReopenGuardTest extends MauticMysqlTestCase
     private function responseText(): string
     {
         return (string) $this->client->getResponse()->getContent();
-    }
-
-    /**
-     * Skips a test on Mautic 5, which has no Schedule send window.
-     *
-     * @return void
-     */
-    private function skipWithoutScheduleSend(): void
-    {
-        if (!class_exists(ScheduleSendReopenFormExtension::SCHEDULE_SEND_TYPE)) {
-            $this->markTestSkipped('This Mautic version has no Schedule send window.');
-        }
     }
 }

@@ -19,7 +19,7 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 final class EmailReopenFlushListenerTest extends TestCase
 {
     /**
-     * Checks a new email as unpublished before the flush, and throws the guard's message as the rejection class.
+     * Checks a new email as unpublished before the flush, and throws the guard's message as an HTTP 422.
      *
      * @return void
      */
@@ -28,9 +28,9 @@ final class EmailReopenFlushListenerTest extends TestCase
         $email = new Email();
         $guard = $this->guardAnswering($email, 'rejectionMessageOf', new EmailPublishState(false, null), 'Rejected');
 
-        $this->expectExceptionObject(new \LogicException('Rejected'));
+        $this->expectExceptionObject(new UnprocessableEntityHttpException('Rejected'));
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->onFlush($this->flushOf([$email, new \stdClass()], [], []));
+        (new EmailReopenFlushListener($guard))->onFlush($this->flushOf([$email, new \stdClass()], [], []));
     }
 
     /**
@@ -45,7 +45,7 @@ final class EmailReopenFlushListenerTest extends TestCase
         $guard   = $this->guardAnswering($email, 'rejectionMessageOf', new EmailPublishState(false, $oldEnd), null);
         $changes = ['isPublished' => [false, true], 'publishDown' => [$oldEnd, null]];
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->onFlush($this->flushOf([], [$email, new \stdClass()], $changes));
+        (new EmailReopenFlushListener($guard))->onFlush($this->flushOf([], [$email, new \stdClass()], $changes));
     }
 
     /**
@@ -58,7 +58,7 @@ final class EmailReopenFlushListenerTest extends TestCase
         $email = new Email();
         $guard = $this->guardAnswering($email, 'rejectionMessageOf', new EmailPublishState(true, null), null);
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->onFlush($this->flushOf([], [$email], ['publishDown' => ['2026-12-01', null]]));
+        (new EmailReopenFlushListener($guard))->onFlush($this->flushOf([], [$email], ['publishDown' => ['2026-12-01', null]]));
     }
 
     /**
@@ -71,9 +71,9 @@ final class EmailReopenFlushListenerTest extends TestCase
         $email = new Email();
         $guard = $this->guardAnswering($email, 'rejectionMessageOf', new EmailPublishState(false, null), 'Rejected');
 
-        $this->expectExceptionObject(new \LogicException('Rejected'));
+        $this->expectExceptionObject(new UnprocessableEntityHttpException('Rejected'));
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->onFlush($this->flushOf([], [$email], ['isPublished' => [false, true]]));
+        (new EmailReopenFlushListener($guard))->onFlush($this->flushOf([], [$email], ['isPublished' => [false, true]]));
     }
 
     /**
@@ -87,9 +87,9 @@ final class EmailReopenFlushListenerTest extends TestCase
         $guard   = $this->guardAnswering($email, 'lockedRejectionMessageOf', new EmailPublishState(false, null), 'Rejected');
         $changes = ['isPublished' => [false, true]];
 
-        $this->expectExceptionObject(new \LogicException('Rejected'));
+        $this->expectExceptionObject(new UnprocessableEntityHttpException('Rejected'));
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->preUpdate(new PreUpdateEventArgs($email, $this->createStub(EntityManagerInterface::class), $changes));
+        (new EmailReopenFlushListener($guard))->preUpdate(new PreUpdateEventArgs($email, $this->createStub(EntityManagerInterface::class), $changes));
     }
 
     /**
@@ -103,11 +103,11 @@ final class EmailReopenFlushListenerTest extends TestCase
         $guard   = $this->guardAnswering($email, 'lockedRejectionMessageOf', new EmailPublishState(false, null), null);
         $changes = ['isPublished' => [false, true]];
 
-        (new EmailReopenFlushListener($guard, \LogicException::class))->preUpdate(new PreUpdateEventArgs($email, $this->createStub(EntityManagerInterface::class), $changes));
+        (new EmailReopenFlushListener($guard))->preUpdate(new PreUpdateEventArgs($email, $this->createStub(EntityManagerInterface::class), $changes));
     }
 
     /**
-     * Checks a new email again just after its insert with the locked check, as unpublished before, and throws an HTTP 422 by default.
+     * Checks a new email again just after its insert with the locked check, as unpublished before, and throws its message as an HTTP 422.
      *
      * @return void
      */

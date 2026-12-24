@@ -279,34 +279,6 @@ final class EmailReopenGuardDecisionTest extends TestCase
     }
 
     /**
-     * Builds the rejection as the given exception class with the message.
-     *
-     * @return void
-     */
-    public function testRejectionIsTheGivenExceptionClass(): void
-    {
-        $rejection = EmailReopenGuard::rejectionOf('Rejected', \LogicException::class);
-
-        $this->assertInstanceOf(\LogicException::class, $rejection);
-        $this->assertSame('Rejected', $rejection->getMessage());
-    }
-
-    /**
-     * Builds a RuntimeException with the message when the class is missing, as on Mautic 5, or is no exception.
-     *
-     * @return void
-     */
-    public function testRejectionFallsBackToARuntimeException(): void
-    {
-        foreach (['Missing\RejectionClass', \stdClass::class] as $rejectionClass) {
-            $rejection = EmailReopenGuard::rejectionOf('Rejected', $rejectionClass);
-
-            $this->assertSame(\RuntimeException::class, $rejection::class);
-            $this->assertSame('Rejected', $rejection->getMessage());
-        }
-    }
-
-    /**
      * Reads the stored fields from the unit of work's original data.
      *
      * @return void

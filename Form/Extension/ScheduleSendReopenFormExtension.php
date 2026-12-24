@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Form\Extension;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\EmailBundle\Entity\Email;
+use Mautic\EmailBundle\Form\Type\ScheduleSendType;
 use MauticPlugin\HousekeepingBundle\DTO\EmailPublishState;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
 use Symfony\Component\Form\AbstractTypeExtension;
@@ -17,13 +18,11 @@ use Symfony\Component\Form\FormInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
- * Rejects, in the Schedule send window of Mautic 7, a schedule or a cancelled schedule that lets a segment email send again
+ * Rejects, in Mautic's Schedule send window, a schedule or a cancelled schedule that lets a segment email send again
  * after the cleanup deleted rows of its family. The window saves the email without the email form, so it needs its own check.
  */
 final class ScheduleSendReopenFormExtension extends AbstractTypeExtension
 {
-    public const SCHEDULE_SEND_TYPE = 'Mautic\EmailBundle\Form\Type\ScheduleSendType';
-
     /**
      * Sets up the extension on the guard, the request and the entity manager.
      *
@@ -39,13 +38,13 @@ final class ScheduleSendReopenFormExtension extends AbstractTypeExtension
     }
 
     /**
-     * Names the form this extension adds to. Mautic 5 has no such form, so the extension is never used there.
+     * Names the form this extension adds to.
      *
      * @return iterable<string> the Schedule send form
      */
     public static function getExtendedTypes(): iterable
     {
-        return [self::SCHEDULE_SEND_TYPE];
+        return [ScheduleSendType::class];
     }
 
     /**

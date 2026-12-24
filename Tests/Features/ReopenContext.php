@@ -8,7 +8,6 @@ use Codeception\Attribute\Then;
 use Codeception\Attribute\When;
 use Mautic\EmailBundle\Entity\Email;
 use PHPUnit\Framework\Assert;
-use Symfony\Component\HttpFoundation\Request;
 
 final class ReopenContext
 {
@@ -26,7 +25,6 @@ final class ReopenContext
 
     /**
      * Publishes the email again through Mautic's email model, as the publish toggle does, and keeps the message of a rejected save.
-     * The save runs inside a request, as in the interface, because Mautic 5's GrapesJs builder reads the current request after every email save.
      *
      * @param string $email the email's name
      *
@@ -40,20 +38,15 @@ final class ReopenContext
         $stored = $entityManager->find(Email::class, $this->records->emailId($email));
         Assert::assertInstanceOf(Email::class, $stored);
 
-        $container    = $this->records->kernel()->getContainer();
-        $model        = $container->get('mautic.model.factory')->getModel('email');
-        $requestStack = $container->get('request_stack');
+        $model = $this->records->kernel()->getContainer()->get('mautic.model.factory')->getModel('email');
 
         $stored->setIsPublished(true);
         $this->rejection = null;
-        $requestStack->push(new Request());
 
         try {
             $model->saveEntity($stored);
         } catch (\Exception $exception) {
             $this->rejection = $exception->getMessage();
-        } finally {
-            $requestStack->pop();
         }
     }
 
