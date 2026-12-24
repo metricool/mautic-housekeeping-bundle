@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Mautic\IntegrationsBundle\Migration\AbstractMigration;
+use Mautic\PluginBundle\Entity\Integration;
 use MauticPlugin\HousekeepingBundle\Integration\HousekeepingIntegration;
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 
@@ -14,8 +15,6 @@ use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
  */
 class SingleIntegrationRowMigration extends AbstractMigration
 {
-    private const INTEGRATION_SETTINGS_TABLE = 'plugin_integration_settings';
-
     /**
      * Tells whether the integration's rows are anything other than one row with the exact name.
      *
@@ -25,7 +24,7 @@ class SingleIntegrationRowMigration extends AbstractMigration
      */
     protected function isApplicable(Schema $schema): bool
     {
-        if (!$schema->hasTable($this->concatPrefix(self::INTEGRATION_SETTINGS_TABLE))) {
+        if (!$schema->hasTable($this->integrationSettingsTableName())) {
             return false;
         }
 
@@ -48,7 +47,7 @@ class SingleIntegrationRowMigration extends AbstractMigration
         }
 
         $keptRowId = $this->keptRowId($rows);
-        $tableName = $this->concatPrefix(self::INTEGRATION_SETTINGS_TABLE);
+        $tableName = $this->integrationSettingsTableName();
 
         foreach ($rows as $row) {
             if ($keptRowId !== $row['id']) {
@@ -66,6 +65,16 @@ class SingleIntegrationRowMigration extends AbstractMigration
     }
 
     /**
+     * Returns the integration settings table's name as Doctrine maps it, because Mautic can give a migration an empty prefix when the tables have one.
+     *
+     * @return string the table's name, with its prefix
+     */
+    private function integrationSettingsTableName(): string
+    {
+        return $this->entityManager->getClassMetadata(Integration::class)->getTableName();
+    }
+
+    /**
      * Reads every row named as the integration in any letter case, oldest first.
      *
      * @return list<array{id: int, name: string, isPublished: bool}> the rows
@@ -73,7 +82,7 @@ class SingleIntegrationRowMigration extends AbstractMigration
     private function readIntegrationRows(): array
     {
         $rows = $this->entityManager->getConnection()->fetchAllAssociative(
-            sprintf('SELECT id, name, is_published FROM %s WHERE LOWER(name) = LOWER(?) ORDER BY id', $this->concatPrefix(self::INTEGRATION_SETTINGS_TABLE)),
+            sprintf('SELECT id, name, is_published FROM %s WHERE LOWER(name) = LOWER(?) ORDER BY id', $this->integrationSettingsTableName()),
             [HousekeepingIntegration::INTEGRATION_NAME]
         );
 

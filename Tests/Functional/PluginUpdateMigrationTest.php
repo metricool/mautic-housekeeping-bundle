@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace MauticPlugin\HousekeepingBundle\Tests\Functional;
 
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
+use Mautic\PluginBundle\Bundle\PluginDatabase;
 use Mautic\PluginBundle\Entity\Integration;
 use Mautic\PluginBundle\Entity\Plugin;
+use MauticPlugin\HousekeepingBundle\Entity\CleanedEmail;
 use MauticPlugin\HousekeepingBundle\Service\DatabaseValue;
 
 final class PluginUpdateMigrationTest extends MauticMysqlTestCase
@@ -43,6 +45,36 @@ final class PluginUpdateMigrationTest extends MauticMysqlTestCase
         $this->assertSame($exactRowId, DatabaseValue::toInt($rows[0]['id']));
         $this->assertSame('Housekeeping', DatabaseValue::toText($rows[0]['name']));
         $this->assertTrue(DatabaseValue::toFlag($rows[0]['is_published']));
+    }
+
+    /**
+     * A plugin update changes the tables Mautic uses when Mautic gives the migrations an empty prefix, as it does for a prefix set in config/local.php.
+     *
+     * @return void
+     */
+    public function testUpdateChangesThePrefixedTablesWhenMauticGivesNoPrefix(): void
+    {
+        $plugin = new Plugin();
+        $plugin->setName('Mautic Housekeeping');
+        $plugin->setBundle('HousekeepingBundle');
+        $plugin->setVersion('1.0.0');
+        $this->em->persist($plugin);
+        $this->createIntegration($plugin, 'housekeeping', true);
+        $this->em->flush();
+
+        $connection = $this->em->getConnection();
+        $connection->executeStatement('DROP TABLE '.MAUTIC_TABLE_PREFIX.CleanedEmail::TABLE);
+
+        (new PluginDatabase($this->em, $connection, ''))->onPluginUpdate($plugin);
+
+        $this->assertSame(
+            [MAUTIC_TABLE_PREFIX.CleanedEmail::TABLE],
+            array_values(array_filter($connection->createSchemaManager()->listTableNames(), static fn (string $tableName): bool => str_ends_with($tableName, CleanedEmail::TABLE)))
+        );
+        $this->assertSame(
+            ['Housekeeping'],
+            $connection->fetchFirstColumn('SELECT name FROM '.MAUTIC_TABLE_PREFIX.'plugin_integration_settings WHERE LOWER(name) = ?', ['housekeeping'])
+        );
     }
 
     /**
