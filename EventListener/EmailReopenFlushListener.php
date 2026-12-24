@@ -15,19 +15,17 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 /**
  * Stops a flush that lets a segment email send again after the cleanup deleted rows of its family, when the write skips Mautic's email events:
  * the API v2 of API Platform persists and flushes emails directly. A rejected flush writes nothing.
- * Saves through Mautic's email model meet the email events' check first, so this one rejects with an HTTP 422 by default, which API v2 answers with the message.
+ * Saves through Mautic's email model meet the email events' check first, so this one rejects with an HTTP 422, the status API v2 then answers.
  */
 class EmailReopenFlushListener
 {
     /**
      * Sets up the listener on the guard.
      *
-     * @param EmailReopenGuard $guard          decides whether the change is rejected
-     * @param string           $rejectionClass the exception that rejects the flush, an HTTP 422 by default
+     * @param EmailReopenGuard $guard decides whether the change is rejected
      */
     public function __construct(
         private readonly EmailReopenGuard $guard,
-        private readonly string $rejectionClass = UnprocessableEntityHttpException::class,
     ) {
     }
 
@@ -38,7 +36,7 @@ class EmailReopenFlushListener
      *
      * @return void
      *
-     * @throws \Exception the rejection, with the guard's message
+     * @throws UnprocessableEntityHttpException the rejection, with the guard's message
      */
     public function onFlush(OnFlushEventArgs $args): void
     {
@@ -67,7 +65,7 @@ class EmailReopenFlushListener
      *
      * @return void
      *
-     * @throws \Exception the rejection, with the guard's message
+     * @throws UnprocessableEntityHttpException the rejection, with the guard's message
      */
     public function preUpdate(PreUpdateEventArgs $args): void
     {
@@ -86,7 +84,7 @@ class EmailReopenFlushListener
      *
      * @return void
      *
-     * @throws \Exception the rejection, with the guard's message
+     * @throws UnprocessableEntityHttpException the rejection, with the guard's message
      */
     public function postPersist(PostPersistEventArgs $args): void
     {
@@ -105,14 +103,14 @@ class EmailReopenFlushListener
      *
      * @return void
      *
-     * @throws \Exception the rejection, with the guard's message
+     * @throws UnprocessableEntityHttpException the rejection, with the guard's message
      */
     private function rejectLockedReopen(Email $email, EmailPublishState $before): void
     {
         $message = $this->guard->lockedRejectionMessageOf($email, $before, $this->guard->currentStateOf($email), new \DateTimeImmutable());
 
         if (null !== $message) {
-            throw EmailReopenGuard::rejectionOf($message, $this->rejectionClass);
+            throw new UnprocessableEntityHttpException($message);
         }
     }
 
@@ -125,14 +123,14 @@ class EmailReopenFlushListener
      *
      * @return void
      *
-     * @throws \Exception the rejection, with the guard's message
+     * @throws UnprocessableEntityHttpException the rejection, with the guard's message
      */
     private function rejectReopen(Email $email, EmailPublishState $before, \DateTimeInterface $now): void
     {
         $message = $this->guard->rejectionMessageOf($email, $before, $this->guard->currentStateOf($email), $now);
 
         if (null !== $message) {
-            throw EmailReopenGuard::rejectionOf($message, $this->rejectionClass);
+            throw new UnprocessableEntityHttpException($message);
         }
     }
 

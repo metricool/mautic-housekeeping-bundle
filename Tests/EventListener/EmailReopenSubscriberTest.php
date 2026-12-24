@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MauticPlugin\HousekeepingBundle\Tests\EventListener;
 
+use Mautic\CoreBundle\Exception\RecordCanNotUnpublishException;
 use Mautic\EmailBundle\EmailEvents;
 use Mautic\EmailBundle\Entity\Email;
 use Mautic\EmailBundle\Event\EmailEvent;
@@ -25,50 +26,17 @@ final class EmailReopenSubscriberTest extends TestCase
     }
 
     /**
-     * Throws the rejection class with the guard's message, after asking the guard about the stored and current fields.
+     * Throws the exception Mautic's publish toggle shows as a notice, with the guard's message, after asking the guard about the stored and current fields.
      *
      * @return void
      */
-    public function testThrowsTheRejectionClassWithTheMessage(): void
+    public function testThrowsTheExceptionOfThePublishToggleWithTheMessage(): void
     {
-        $email      = new Email();
-        $subscriber = new EmailReopenSubscriber($this->guardFor($email, 'Rejected'), \LogicException::class);
+        $email = new Email();
 
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('Rejected');
+        $this->expectExceptionObject(new RecordCanNotUnpublishException('Rejected'));
 
-        $subscriber->onEmailPreSave(new EmailEvent($email));
-    }
-
-    /**
-     * Throws a RuntimeException with the message when the rejection class does not exist, as on Mautic 5.
-     *
-     * @return void
-     */
-    public function testThrowsARuntimeExceptionWhenTheRejectionClassIsMissing(): void
-    {
-        $email      = new Email();
-        $subscriber = new EmailReopenSubscriber($this->guardFor($email, 'Rejected'), 'Missing\RejectionClass');
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Rejected');
-
-        $subscriber->onEmailPreSave(new EmailEvent($email));
-    }
-
-    /**
-     * Throws a RuntimeException when the rejection class is not an exception.
-     *
-     * @return void
-     */
-    public function testThrowsARuntimeExceptionWhenTheRejectionClassIsNoException(): void
-    {
-        $email      = new Email();
-        $subscriber = new EmailReopenSubscriber($this->guardFor($email, 'Rejected'), \stdClass::class);
-
-        $this->expectExceptionObject(new \RuntimeException('Rejected'));
-
-        $subscriber->onEmailPreSave(new EmailEvent($email));
+        (new EmailReopenSubscriber($this->guardFor($email, 'Rejected')))->onEmailPreSave(new EmailEvent($email));
     }
 
     /**
@@ -80,7 +48,7 @@ final class EmailReopenSubscriberTest extends TestCase
     {
         $email = new Email();
 
-        (new EmailReopenSubscriber($this->guardFor($email, null), \LogicException::class))->onEmailPreSave(new EmailEvent($email));
+        (new EmailReopenSubscriber($this->guardFor($email, null)))->onEmailPreSave(new EmailEvent($email));
 
         $this->addToAssertionCount(1);
     }

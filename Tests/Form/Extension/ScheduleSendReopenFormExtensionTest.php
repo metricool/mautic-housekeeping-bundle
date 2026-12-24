@@ -6,6 +6,7 @@ namespace MauticPlugin\HousekeepingBundle\Tests\Form\Extension;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Mautic\EmailBundle\Entity\Email;
+use Mautic\EmailBundle\Form\Type\ScheduleSendType;
 use MauticPlugin\HousekeepingBundle\DTO\EmailPublishState;
 use MauticPlugin\HousekeepingBundle\Form\Extension\ScheduleSendReopenFormExtension;
 use MauticPlugin\HousekeepingBundle\Service\EmailReopenGuard;
@@ -23,13 +24,13 @@ use Symfony\Component\HttpFoundation\RequestStack;
 final class ScheduleSendReopenFormExtensionTest extends TestCase
 {
     /**
-     * Extends Mautic 7's Schedule send form, named as text so Mautic 5 loads the class.
+     * Extends Mautic's Schedule send form.
      *
      * @return void
      */
     public function testExtendsTheScheduleSendForm(): void
     {
-        $this->assertSame(['Mautic\EmailBundle\Form\Type\ScheduleSendType'], ScheduleSendReopenFormExtension::getExtendedTypes());
+        $this->assertSame([ScheduleSendType::class], ScheduleSendReopenFormExtension::getExtendedTypes());
     }
 
     /**

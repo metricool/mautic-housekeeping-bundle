@@ -49,41 +49,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - mautic: '5.2.4'
-            php: '8.1'
-            database: mysql:8.0
-            phpunit: phpunit-mautic5.xml.dist
-          - mautic: '5.2.4'
-            php: '8.2'
-            database: mysql:8.0
-            phpunit: phpunit-mautic5.xml.dist
-          - mautic: '5.2.4'
-            php: '8.3'
-            database: mysql:8.0
-            phpunit: phpunit-mautic5.xml.dist
           - mautic: '7.2.0'
             php: '8.3'
-            database: mysql:8.4
-            phpunit: phpunit.xml.dist
           - mautic: '7.3.0'
             php: '8.3'
-            database: mysql:8.4
-            phpunit: phpunit.xml.dist
           - mautic: ${{ needs.latest.outputs.version }}
             php: '8.2'
-            database: mysql:8.4
-            phpunit: phpunit.xml.dist
           - mautic: ${{ needs.latest.outputs.version }}
             php: '8.3'
-            database: mysql:8.4
-            phpunit: phpunit.xml.dist
           - mautic: ${{ needs.latest.outputs.version }}
             php: '8.4'
-            database: mysql:8.4
-            phpunit: phpunit.xml.dist
     services:
       database:
-        image: ${{ matrix.database }}
+        image: mysql:8.4
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
           MYSQL_DATABASE: mautictest
@@ -117,7 +95,7 @@ jobs:
       - name: PHPUnit
         env:
           DB_PORT: ${{ job.services.database.ports['3306'] }}
-        run: php bin/phpunit -c "${PLUGIN_DIR}/${{ matrix.phpunit }}"
+        run: php bin/phpunit -c "${PLUGIN_DIR}/phpunit.xml.dist"
 
       - name: Gherkin features (Codeception)
         env:

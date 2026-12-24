@@ -65,7 +65,7 @@ class EmailReopenGuard
 
     /**
      * Reads the publish fields an email has now, its unsaved changes included, as Doctrine stores them.
-     * Mautic 7's getPublishDown() hides the end of a segment email without "continue sending", while its broadcast query still reads the column.
+     * Mautic's getPublishDown() hides the end of a segment email without "continue sending", while its broadcast query still reads the column.
      *
      * @param Email $email the email
      *
@@ -111,23 +111,6 @@ class EmailReopenGuard
     public function lockedRejectionMessageOf(Email $email, EmailPublishState $before, EmailPublishState $after, \DateTimeInterface $now): ?string
     {
         return $this->messageOf($email, $before, $after, $now, true);
-    }
-
-    /**
-     * Builds the exception that stops a save with the guard's message: the rejection class when it is an exception, a RuntimeException otherwise.
-     *
-     * @param string $message        the guard's message
-     * @param string $rejectionClass the exception class to throw
-     *
-     * @return \Exception the exception
-     */
-    public static function rejectionOf(string $message, string $rejectionClass): \Exception
-    {
-        if (is_a($rejectionClass, \Exception::class, true)) {
-            return new $rejectionClass($message);
-        }
-
-        return new \RuntimeException($message);
     }
 
     /**
