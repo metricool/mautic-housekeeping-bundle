@@ -22,7 +22,7 @@ class CleanedEmailsTableMigration extends AbstractMigration
      */
     protected function isApplicable(Schema $schema): bool
     {
-        return !$schema->hasTable($this->concatPrefix(CleanedEmail::TABLE));
+        return !$schema->hasTable($this->cleanedEmailsTableName());
     }
 
     /**
@@ -34,7 +34,17 @@ class CleanedEmailsTableMigration extends AbstractMigration
     {
         $this->addSql(sprintf(
             'CREATE TABLE %s (email_id INT UNSIGNED NOT NULL, date_added DATETIME NOT NULL, PRIMARY KEY(email_id)) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci` ENGINE = InnoDB ROW_FORMAT = DYNAMIC',
-            $this->concatPrefix(CleanedEmail::TABLE)
+            $this->cleanedEmailsTableName()
         ));
+    }
+
+    /**
+     * Returns the table's name as Doctrine maps it, because Mautic can give a migration an empty prefix when the tables have one.
+     *
+     * @return string the table's name, with its prefix
+     */
+    private function cleanedEmailsTableName(): string
+    {
+        return $this->entityManager->getClassMetadata(CleanedEmail::class)->getTableName();
     }
 }
